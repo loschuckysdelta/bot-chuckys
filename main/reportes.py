@@ -1,3 +1,5 @@
+import re
+import unicodedata
 import requests
 
 from telebot import types
@@ -15,6 +17,120 @@ ADMIN_ID = 8635600472
 
 API_USERS = "https://bot-apis-zkmk.vercel.app/api/users"
 API_BANEADOS = "https://bot-apis-zkmk.vercel.app/api/baneados"
+
+
+# Palabras o frases prohibidas (comparadas sin tildes y en minúsculas)
+PALABRAS_PROHIBIDAS = [
+    "adm",
+    "privado",
+    "al dm",
+    "a su perfil",
+    "lleva a su perfil",
+    "llevado a su perfil",
+    "mi descripcion",
+    "mira mi descripcion",
+    "cp",
+    "a mi privado",
+    "escribeme al privado",
+    "escribeme al dm",
+    "hablame al privado",
+    "hablame al dm",
+    "mira mi perfil",
+    "ve a mi perfil",
+    "revisa mi perfil",
+    "entra a mi perfil",
+    "al interno",
+]
+
+
+# Estado en memoria (sin archivo SQLite):
+# avisos_en_memoria[(chat_id, user_id)] = cantidad_avisos
+# mensajes_en_memoria[(chat_id, user_id)] = [message_id, ...]
+avisos_en_memoria = {}
+mensajes_en_memoria = {}
+
+
+def registrar_mensaje_memoria(chat_id: int, user_id: int, message_id: int):
+    clave = (int(chat_id), int(user_id))
+    lista = mensajes_en_memoria.setdefault(clave, [])
+    if int(message_id) not in lista:
+        lista.append(int(message_id))
+    if len(lista) > 80:
+        mensajes_en_memoria[clave] = lista[-80:]
+
+
+def sumar_aviso_memoria(chat_id: int, user_id: int) -> int:
+    clave = (int(chat_id), int(user_id))
+    actuales = avisos_en_memoria.get(clave, 0) + 1
+    avisos_en_memoria[clave] = actuales
+    return actuales
+
+
+def limpiar_estado_usuario_memoria(chat_id: int, user_id: int):
+    clave = (int(chat_id), int(user_id))
+    avisos_en_memoria.pop(clave, None)
+    mensajes_en_memoria.pop(clave, None)
+
+
+def borrar_mensajes_memoria(bot, chat_id: int, user_id: int, mensaje_actual_id: int = None) -> int:
+    clave = (int(chat_id), int(user_id))
+    ids_a_borrar = set(mensajes_en_memoria.get(clave, []))
+    if mensaje_actual_id is not None:
+        ids_a_borrar.add(int(mensaje_actual_id))
+
+    borrados = 0
+    for mid in sorted(ids_a_borrar, reverse=True):
+        try:
+            bot.delete_message(chat_id=chat_id, message_id=mid)
+            borrados += 1
+        except Exception:
+            pass
+
+    mensajes_en_memoria.pop(clave, None)
+    return borrados
+
+
+# ============================================================
+# NORMALIZACIÓN Y DETECCIÓN DE PALABRAS PROHIBIDAS
+# ============================================================
+
+def normalizar_texto(texto):
+    if not texto:
+        return ""
+    texto_limpio = unicodedata.normalize("NFD", texto.lower())
+    texto_limpio = "".join(
+        ch for ch in texto_limpio if unicodedata.category(ch) != "Mn"
+    )
+    return re.sub(r"\s+", " ", texto_limpio).strip()
+
+
+def detectar_palabra_prohibida(texto):
+    normalizado = normalizar_texto(texto)
+    if not normalizado:
+        return None
+
+    for prohibida in PALABRAS_PROHIBIDAS:
+        if " " not in prohibida:
+            patron = r"(?<![a-z0-9_])" + re.escape(prohibida) + r"(?![a-z0-9_])"
+            if re.search(patron, normalizado):
+                return prohibida
+        else:
+            if prohibida in normalizado:
+                return prohibida
+
+    return None
+
+
+def formatear_mencion_html(user):
+    nombre = escape(user.first_name or "Usuario")
+    return f'<a href="tg://user?id={user.id}">{nombre}</a>'
+
+
+def formatear_baneado_por(user):
+    nombre = user.first_name or "Administrador"
+    if user.username:
+        return f"{nombre} (@{user.username})"
+    return nombre
 
 
 # ============================================================
@@ -121,8 +237,6 @@ def registrar_usuario_api(
         ]:
             return True
 
-        # Algunos endpoints responden conflicto si ya existe.
-        # En ese caso seguimos con el proceso de ban.
         if response.status_code == 409:
             return True
 
@@ -257,10 +371,6 @@ def registrar_reportes(bot):
     )
     def comando_reportar(message):
 
-        # ====================================================
-        # TIENE QUE RESPONDER A ALGO
-        # ====================================================
-
         if not message.reply_to_message:
 
             bot.reply_to(
@@ -272,10 +382,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # MENSAJE REPORTADO
-        # ====================================================
 
         mensaje_reportado = (
             message.reply_to_message
@@ -296,10 +402,6 @@ def registrar_reportes(bot):
             return
 
 
-        # ====================================================
-        # DATOS
-        # ====================================================
-
         chat_origen = message.chat.id
 
         mensaje_original_id = (
@@ -315,10 +417,6 @@ def registrar_reportes(bot):
         )
 
 
-        # ====================================================
-        # NO AUTOREPORTE
-        # ====================================================
-
         if (
             usuario_reportado_id
             == reportador_id
@@ -331,20 +429,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # IMPORTANTE
-        #
-        # AQUÍ NO BORRAMOS NADA.
-        #
-        # EL VIDEO/FOTO/MENSAJE ORIGINAL
-        # SIGUE EN EL GRUPO.
-        # ====================================================
-
-
-        # ====================================================
-        # REENVIAR A TU PRIVADO
-        # ====================================================
 
         try:
 
@@ -362,11 +446,6 @@ def registrar_reportes(bot):
                 "⚠️ Forward falló:",
                 error_forward
             )
-
-
-            # =================================================
-            # SI ESTÁ PROTEGIDO, INTENTA COPIAR
-            # =================================================
 
             try:
 
@@ -393,10 +472,6 @@ def registrar_reportes(bot):
                 return
 
 
-        # ====================================================
-        # DATOS REPORTADO
-        # ====================================================
-
         nombre_reportado = escape(
             usuario_reportado.first_name
             or "Sin nombre"
@@ -408,10 +483,6 @@ def registrar_reportes(bot):
             else "Sin username"
         )
 
-
-        # ====================================================
-        # DATOS REPORTADOR
-        # ====================================================
 
         nombre_reportador = escape(
             message.from_user.first_name
@@ -430,10 +501,6 @@ def registrar_reportes(bot):
             or "Grupo"
         )
 
-
-        # ====================================================
-        # BOTONES
-        # ====================================================
 
         markup = types.InlineKeyboardMarkup(
             row_width=2
@@ -472,10 +539,6 @@ def registrar_reportes(bot):
         )
 
 
-        # ====================================================
-        # INFORMACIÓN
-        # ====================================================
-
         texto = (
             "🚨 <b>NUEVO REPORTE</b>\n\n"
 
@@ -499,10 +562,6 @@ def registrar_reportes(bot):
         )
 
 
-        # ====================================================
-        # BOTONERA EN TU PRIVADO
-        # ====================================================
-
         bot.send_message(
             chat_id=ADMIN_ID,
             text=texto,
@@ -511,30 +570,11 @@ def registrar_reportes(bot):
         )
 
 
-        # ====================================================
-        # CONFIRMAR AL REPORTADOR
-        # ====================================================
-
         bot.reply_to(
             message,
             "✅ <b>Reporte enviado.</b>\n\n"
             "El administrador revisará el contenido."
         )
-
-
-        # ====================================================
-        # IMPORTANTE:
-        #
-        # NO BORRAMOS:
-        #
-        # - video
-        # - foto
-        # - audio
-        # - texto
-        # - comando /reportar
-        #
-        # NO SE BORRA NADA AQUÍ.
-        # ====================================================
 
 
     # ========================================================
@@ -550,10 +590,6 @@ def registrar_reportes(bot):
     def callback_banear(call):
 
 
-        # ====================================================
-        # SOLO TÚ
-        # ====================================================
-
         if call.from_user.id != ADMIN_ID:
 
             bot.answer_callback_query(
@@ -564,10 +600,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # DATOS
-        # ====================================================
 
         try:
 
@@ -595,10 +627,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # OBTENER NOMBRE Y USERNAME ANTES DEL BAN
-        # ====================================================
 
         nombre_usuario = "Sin nombre"
         username_usuario = ""
@@ -631,10 +659,6 @@ def registrar_reportes(bot):
             )
 
 
-        # ====================================================
-        # 1. BANEAR EN EL GRUPO
-        # ====================================================
-
         try:
 
             bot.ban_chat_member(
@@ -661,10 +685,6 @@ def registrar_reportes(bot):
             return
 
 
-        # ====================================================
-        # 2. SOLO AHORA BORRAMOS EL CONTENIDO
-        # ====================================================
-
         contenido_eliminado = False
 
 
@@ -685,10 +705,6 @@ def registrar_reportes(bot):
             )
 
 
-        # ====================================================
-        # 3. ASEGURAR USUARIO EN /API/USERS
-        # ====================================================
-
         usuario_api_ok = (
             asegurar_usuario_api(
                 telegram_id=usuario_id,
@@ -698,29 +714,7 @@ def registrar_reportes(bot):
         )
 
 
-        # ====================================================
-        # 4. API BANEADOS
-        # ====================================================
-
-        nombre_admin = (
-            call.from_user.first_name
-            or "Administrador"
-        )
-
-
-        if call.from_user.username:
-
-            baneado_por = (
-                f"{nombre_admin} "
-                f"(@{call.from_user.username})"
-            )
-
-        else:
-
-            baneado_por = (
-                nombre_admin
-            )
-
+        baneado_por = formatear_baneado_por(call.from_user)
 
         api_baneado = False
         api_respuesta = {}
@@ -744,10 +738,6 @@ def registrar_reportes(bot):
             )
 
 
-        # ====================================================
-        # 5. QUITAR BOTONES
-        # ====================================================
-
         try:
 
             bot.edit_message_reply_markup(
@@ -759,10 +749,6 @@ def registrar_reportes(bot):
         except Exception:
             pass
 
-
-        # ====================================================
-        # ESTADOS
-        # ====================================================
 
         estado_contenido = (
             "✅ Eliminado"
@@ -784,10 +770,6 @@ def registrar_reportes(bot):
             else "Sin username"
         )
 
-
-        # ====================================================
-        # RESULTADO PRIVADO
-        # ====================================================
 
         resultado = (
             "🚫 <b>USUARIO BANEADO</b>\n\n"
@@ -822,10 +804,6 @@ def registrar_reportes(bot):
             resultado
         )
 
-
-        # ====================================================
-        # POPUP
-        # ====================================================
 
         if api_baneado:
 
@@ -871,10 +849,6 @@ def registrar_reportes(bot):
     def callback_mutear(call):
 
 
-        # ====================================================
-        # SOLO TÚ
-        # ====================================================
-
         if call.from_user.id != ADMIN_ID:
 
             bot.answer_callback_query(
@@ -885,10 +859,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # DATOS
-        # ====================================================
 
         try:
 
@@ -912,10 +882,6 @@ def registrar_reportes(bot):
 
             return
 
-
-        # ====================================================
-        # MUTE COMPLETO
-        # ====================================================
 
         permisos = types.ChatPermissions(
             can_send_messages=False,
@@ -961,19 +927,6 @@ def registrar_reportes(bot):
             return
 
 
-        # ====================================================
-        # IMPORTANTE:
-        #
-        # AL MUTEAR:
-        #
-        # ❌ NO borrar mensaje
-        # ❌ NO banear
-        # ❌ NO tocar API baneados
-        #
-        # SOLO RESTRINGIR EN ESE GRUPO.
-        # ====================================================
-
-
         try:
 
             bot.edit_message_reply_markup(
@@ -1005,9 +958,179 @@ def registrar_reportes(bot):
                 "ni contenido en el grupo.\n\n"
 
                 "📸 El contenido reportado "
-                "<b>NO fue eliminado</b>.\n"
+                "<b>NO fue eliminado</b>.\n\n"
 
                 "🌐 La API de baneados "
                 "<b>NO fue modificada</b>."
             )
         )
+
+
+    # ========================================================
+    # ⚠️ FILTRO: 1ER AVISO -> AL 2DO INTENTO BORRA TODO, EXPULSA Y BANEA EN API
+    # ========================================================
+
+    @bot.message_handler(
+        func=lambda message: (
+            message.chat
+            and message.chat.type in ["group", "supergroup"]
+            and message.from_user
+            and not message.from_user.is_bot
+        ),
+        content_types=[
+            "text",
+            "caption",
+            "photo",
+            "video",
+            "document",
+            "audio",
+            "voice",
+            "animation",
+            "sticker"
+        ]
+    )
+    def moderar_palabras_prohibidas(message):
+
+        usuario = message.from_user
+        usuario_id = usuario.id
+        chat_id = message.chat.id
+
+        registrar_mensaje_memoria(chat_id, usuario_id, message.message_id)
+
+        texto_analizar = message.text or message.caption or ""
+        palabra_detectada = detectar_palabra_prohibida(texto_analizar)
+
+        if not palabra_detectada:
+            return
+
+        if usuario_id == ADMIN_ID:
+            return
+
+        try:
+            miembro = bot.get_chat_member(chat_id, usuario_id)
+            if miembro.status in ["administrator", "creator"]:
+                return
+        except Exception as error:
+            print("⚠️ No pude verificar estado del miembro:", error)
+
+        nombre_usuario = usuario.first_name or "Sin nombre"
+        username_usuario = usuario.username or ""
+        mencion_html = formatear_mencion_html(usuario)
+        nombre_grupo = escape(message.chat.title or "Grupo")
+        motivo = f"Palabra prohibida: {palabra_detectada}"
+
+        numero_aviso = sumar_aviso_memoria(chat_id, usuario_id)
+
+        try:
+            bot.delete_message(chat_id=chat_id, message_id=message.message_id)
+        except Exception as err_del:
+            print("⚠️ No pude borrar mensaje infractor:", err_del)
+
+        # ----------------------------------------------------
+        # 1ER AVISO: aviso al DM/privado + aviso en grupo
+        # ----------------------------------------------------
+        if numero_aviso == 1:
+            texto_aviso = (
+                "⚠️ <b>AVISO (1/2):</b> Esa palabra/acción no está permitida en el grupo "
+                f"(<code>{escape(palabra_detectada)}</code>). "
+                "Si lo vuelves a hacer por segunda vez, se borrarán tus mensajes, "
+                "serás expulsado del grupo y baneado en la API."
+            )
+
+            try:
+                bot.send_message(
+                    chat_id=usuario_id,
+                    text=(
+                        f"{texto_aviso}\n\n"
+                        f"🏠 <b>Grupo:</b> {nombre_grupo}"
+                    )
+                )
+            except Exception as err_dm:
+                print(f"ℹ️ No pude enviar DM de aviso a {usuario_id}: {err_dm}")
+
+            try:
+                bot.send_message(
+                    chat_id=chat_id,
+                    text=f"⚠️ {mencion_html} — {texto_aviso}"
+                )
+            except Exception as err_grp:
+                print("⚠️ No pude enviar aviso en grupo:", err_grp)
+
+            return
+
+        # ----------------------------------------------------
+        # 2DO INTENTO: borrar todos sus mensajes + expulsar + banear en API
+        # ----------------------------------------------------
+        mensajes_borrados = borrar_mensajes_memoria(
+            bot=bot,
+            chat_id=chat_id,
+            user_id=usuario_id,
+            mensaje_actual_id=message.message_id
+        )
+
+        expulsado_ok = False
+        try:
+            bot.ban_chat_member(
+                chat_id=chat_id,
+                user_id=usuario_id
+            )
+            expulsado_ok = True
+        except Exception as err_ban:
+            print("❌ Error expulsando/baneando en Telegram:", err_ban)
+
+        asegurar_usuario_api(
+            telegram_id=usuario_id,
+            nombre=nombre_usuario,
+            username=username_usuario
+        )
+
+        api_ok, _ = banear_usuario_api(
+            telegram_id=usuario_id,
+            baneado_por="AutoModerador (2do aviso)",
+            motivo=f"2do aviso - {motivo}"
+        )
+
+        limpiar_estado_usuario_memoria(chat_id, usuario_id)
+
+        texto_ban_final = (
+            "🚫 <b>EXPULSADO Y BANEADO (2/2):</b> Volviste a escribir una palabra prohibida "
+            f"(<code>{escape(palabra_detectada)}</code>). Tus mensajes fueron eliminados, "
+            "fuiste expulsado del grupo y registrado en la lista de baneados."
+        )
+
+        try:
+            bot.send_message(
+                chat_id=usuario_id,
+                text=(
+                    f"{texto_ban_final}\n\n"
+                    f"🏠 <b>Grupo:</b> {nombre_grupo}"
+                )
+            )
+        except Exception:
+            pass
+
+        try:
+            bot.send_message(
+                chat_id=chat_id,
+                text=f"🚫 {mencion_html} — {texto_ban_final}"
+            )
+        except Exception:
+            pass
+
+        try:
+            bot.send_message(
+                chat_id=ADMIN_ID,
+                text=(
+                    "🔨 <b>BANEO AUTOMÁTICO POR 2DO AVISO</b>\n\n"
+                    f"👤 <b>Usuario:</b> {escape(nombre_usuario)} "
+                    f"({('@' + escape(username_usuario)) if username_usuario else 'Sin username'})\n"
+                    f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
+                    f"🏠 <b>Grupo:</b> {nombre_grupo} (<code>{chat_id}</code>)\n"
+                    f"🛑 <b>Palabra:</b> <code>{escape(palabra_detectada)}</code>\n"
+                    f"🗑 <b>Mensajes borrados:</b> {mensajes_borrados}\n"
+                    f"🔨 <b>Expulsado Telegram:</b> {'✅' if expulsado_ok else '❌'}\n"
+                    f"🌐 <b>API baneados:</b> {'✅' if api_ok else '⚠️'}"
+                )
+            )
+        except Exception:
+            pass
