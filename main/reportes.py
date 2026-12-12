@@ -17,6 +17,9 @@ from datetime import datetime, timezone
 # TU ID PRINCIPAL (DUEÑO DEL BOT - SIEMPRE ES SUPER ADMIN)
 ADMIN_ID = 8635600472
 
+# ID DEL GRUPO PRINCIPAL
+GRUPO_PRINCIPAL_ID = -1004375169075
+
 # Archivos JSON locales (persisten aunque reinicies el bot)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ADMINS_JSON_PATH = os.path.join(BASE_DIR, "admins_bot.json")
@@ -314,11 +317,6 @@ def extraer_comando_base(texto: str) -> str:
 
 
 def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
-    """
-    Si una persona usa un comando normalmente, NO borra nada.
-    Si varias personas o varios mensajes repiten el mismo comando en pocos segundos (spam),
-    borra todos los mensajes de esa ráfaga de spam.
-    """
     chat_id = int(message.chat.id)
     user_id = int(message.from_user.id)
     msg_id = int(message.message_id)
@@ -697,10 +695,145 @@ def procesar_infraccion_palabra(bot, message, palabra_detectada):
 
 
 # ============================================================
+# EJECUTOR DIRECTO DE /BLOCK Y /BLOQ
+# ============================================================
+
+def ejecutar_comando_block(bot, message):
+    chat_id = message.chat.id
+    ejecutor = message.from_user
+
+    print(
+        f"📥 CMD {message.text} recibido | chat={chat_id} | "
+        f"user={ejecutor.id} | reply={bool(message.reply_to_message)}"
+    )
+
+    if es_admin_o_staff(bot, chat_id, ejecutor.id):
+        registrar_mensaje_admin(chat_id, message.message_id)
+
+    if not es_admin_bot(ejecutor.id):
+        evaluar_y_limpiar_spam_comando(bot, message)
+        return
+
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(
+            message,
+            "⚠️ <b>Uso correcto:</b>\n"
+            "Responde al mensaje, sticker, foto o video de la persona y escribe <code>/block</code> o <code>/bloq</code>."
+        )
+        return
+
+    mensaje_objetivo = message.reply_to_message
+    usuario_objetivo = mensaje_objetivo.from_user
+    usuario_id = usuario_objetivo.id
+
+    if es_admin_o_staff(bot, chat_id, usuario_id):
+        registrar_mensaje_admin(chat_id, mensaje_objetivo.message_id)
+        bot.reply_to(
+            message,
+            f"❌ <b>{escape(usuario_objetivo.first_name or 'Este usuario')}</b> es administrador del grupo/bot y no puede ser bloqueado."
+        )
+        return
+
+    partes_cmd = (message.text or "").split(maxsplit=1)
+    motivo = (
+        partes_cmd[1].strip()
+        if len(partes_cmd) > 1 and partes_cmd[1].strip()
+        else "Bloqueado por administración"
+    )
+
+    # 1. Borrar el mensaje/sticker/video respondido + TODO lo que esa persona envió en el grupo
+    mensajes_borrados = borrar_todo_contenido_usuario(
+        bot=bot,
+        chat_id=chat_id,
+        user_id=usuario_id,
+        mensaje_actual_id=mensaje_objetivo.message_id,
+        proteger_message_id=message.message_id
+    )
+
+    # 2. Banear permanentemente del grupo en Telegram
+    expulsado_ok = False
+    error_telegram = ""
+    try:
+        bot.ban_chat_member(
+            chat_id=chat_id,
+            user_id=usuario_id
+        )
+        expulsado_ok = True
+    except Exception as err_ban:
+        error_telegram = str(err_ban)
+        print("❌ ERROR EN /BLOCK TELEGRAM:", err_ban)
+
+    # 3. Asegurar usuario en /api/users y banear en /api/baneados
+    nombre_usuario = usuario_objetivo.first_name or "Sin nombre"
+    username_usuario = usuario_objetivo.username or ""
+    baneado_por = formatear_baneado_por(ejecutor)
+
+    asegurar_usuario_api(
+        telegram_id=usuario_id,
+        nombre=nombre_usuario,
+        username=username_usuario
+    )
+
+    api_ok, _ = banear_usuario_api(
+        telegram_id=usuario_id,
+        baneado_por=baneado_por,
+        motivo=motivo
+    )
+
+    # 4. Limpiar estado del usuario
+    limpiar_estado_usuario_memoria(chat_id, usuario_id)
+
+    nombre_grupo = escape(message.chat.title or "Grupo")
+    mencion_html = formatear_mencion_html(usuario_objetivo)
+    username_texto = f"@{escape(username_usuario)}" if username_usuario else "Sin username"
+
+    if expulsado_ok:
+        bot.reply_to(
+            message,
+            f"🚫 {mencion_html} fue <b>baneado del grupo y de la API</b>.\n"
+            f"🗑 Mensajes/contenido eliminado: <code>{mensajes_borrados}</code>.\n"
+            f"🌐 API baneados: {'✅' if api_ok else '⚠️'}"
+        )
+    else:
+        bot.reply_to(
+            message,
+            f"⚠️ Se borraron <code>{mensajes_borrados}</code> mensaje(s), "
+            f"pero Telegram devolvió error al banear: <code>{escape(error_telegram[:120])}</code>\n"
+            f"<i>(Verifica que el bot sea Administrador con permiso de Suspender Usuarios)</i>"
+        )
+
+    try:
+        detalle_error = (
+            f"\n⚠️ <b>Error TG:</b> <code>{escape(error_telegram[:120])}</code>"
+            if error_telegram
+            else ""
+        )
+        bot.send_message(
+            chat_id=ADMIN_ID,
+            text=(
+                "🚫 <b>USUARIO BLOQUEADO</b>\n\n"
+                f"👤 <b>Nombre:</b> {escape(nombre_usuario)}\n"
+                f"📱 <b>Usuario:</b> {username_texto}\n"
+                f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
+                f"🏠 <b>Grupo:</b> {nombre_grupo} (<code>{chat_id}</code>)\n\n"
+                f"🗑 <b>Contenido borrado:</b> {mensajes_borrados} mensaje(s)\n"
+                f"🔨 <b>Telegram:</b> {'✅ Baneado' if expulsado_ok else '❌ Error'}\n"
+                f"🌐 <b>API baneados:</b> {'✅ Registrado' if api_ok else '⚠️ Error'}\n\n"
+                f"🛡 <b>Ejecutado por:</b> {escape(baneado_por)} (<code>{ejecutor.id}</code>)\n"
+                f"📝 <b>Motivo:</b> {escape(motivo)}"
+                f"{detalle_error}"
+            )
+        )
+    except Exception:
+        pass
+
+
+# ============================================================
 # REGISTRAR MÓDULO
 # ============================================================
 
 def registrar_reportes(bot):
+    print(f"✅ Módulo reportes.py cargado | Grupo principal: {GRUPO_PRINCIPAL_ID}")
 
     # ========================================================
     # /MIID
@@ -759,7 +892,7 @@ def registrar_reportes(bot):
                 message,
                 f"✅ <b>Admin agregado a la base JSON:</b>\n"
                 f"🆔 ID: <code>{nuevo_id}</code>\n"
-                f"🔐 Ya puede usar <code>/block</code> en los grupos."
+                f"🔐 Ya puede usar <code>/block</code> y <code>/bloq</code> en el grupo."
             )
         else:
             bot.reply_to(
@@ -858,136 +991,22 @@ def registrar_reportes(bot):
 
 
     # ========================================================
-    # /BLOCK (Y /BLOQ): RESPONDES AL MENSAJE/VIDEO -> BORRA TODO + BANEA EN GRUPO + BANEA EN API
+    # /BLOCK Y /BLOQ (FUNCIONA EN -1004375169075 Y CUALQUIER SUPERGRUPO)
     # ========================================================
 
     @bot.message_handler(
         commands=["block", "bloq"],
         func=lambda message: (
             message.chat
-            and message.chat.type in ["group", "supergroup"]
+            and (
+                int(message.chat.id) == int(GRUPO_PRINCIPAL_ID)
+                or message.chat.type in ["group", "supergroup"]
+            )
             and message.from_user
         )
     )
-    def comando_block(message):
-        chat_id = message.chat.id
-        ejecutor = message.from_user
-
-        if es_admin_o_staff(bot, chat_id, ejecutor.id):
-            registrar_mensaje_admin(chat_id, message.message_id)
-
-        if not es_admin_bot(ejecutor.id):
-            evaluar_y_limpiar_spam_comando(bot, message)
-            return
-
-        if not message.reply_to_message or not message.reply_to_message.from_user:
-            bot.reply_to(
-                message,
-                "⚠️ <b>Uso correcto:</b>\n"
-                "Responde al mensaje, foto o video de la persona y escribe <code>/block</code>."
-            )
-            return
-
-        mensaje_objetivo = message.reply_to_message
-        usuario_objetivo = mensaje_objetivo.from_user
-        usuario_id = usuario_objetivo.id
-
-        if es_admin_o_staff(bot, chat_id, usuario_id):
-            registrar_mensaje_admin(chat_id, mensaje_objetivo.message_id)
-            bot.reply_to(message, "❌ No puedes bloquear ni borrar mensajes de un administrador.")
-            return
-
-        partes_cmd = (message.text or "").split(maxsplit=1)
-        motivo = (
-            partes_cmd[1].strip()
-            if len(partes_cmd) > 1 and partes_cmd[1].strip()
-            else "Bloqueado con /block"
-        )
-
-        # 1. Borrar el mensaje/video respondido + TODO lo que esa persona envió en el grupo
-        mensajes_borrados = borrar_todo_contenido_usuario(
-            bot=bot,
-            chat_id=chat_id,
-            user_id=usuario_id,
-            mensaje_actual_id=mensaje_objetivo.message_id,
-            proteger_message_id=message.message_id
-        )
-
-        # 2. Banear permanentemente del grupo en Telegram
-        expulsado_ok = False
-        error_telegram = ""
-        try:
-            bot.ban_chat_member(
-                chat_id=chat_id,
-                user_id=usuario_id
-            )
-            expulsado_ok = True
-        except Exception as err_ban:
-            error_telegram = str(err_ban)
-            print("❌ ERROR EN /BLOCK TELEGRAM:", err_ban)
-
-        # 3. Asegurar usuario en /api/users y banear en /api/baneados
-        nombre_usuario = usuario_objetivo.first_name or "Sin nombre"
-        username_usuario = usuario_objetivo.username or ""
-        baneado_por = formatear_baneado_por(ejecutor)
-
-        asegurar_usuario_api(
-            telegram_id=usuario_id,
-            nombre=nombre_usuario,
-            username=username_usuario
-        )
-
-        api_ok, _ = banear_usuario_api(
-            telegram_id=usuario_id,
-            baneado_por=baneado_por,
-            motivo=motivo
-        )
-
-        # 4. Limpiar estado del usuario
-        limpiar_estado_usuario_memoria(chat_id, usuario_id)
-
-        nombre_grupo = escape(message.chat.title or "Grupo")
-        mencion_html = formatear_mencion_html(usuario_objetivo)
-        username_texto = f"@{escape(username_usuario)}" if username_usuario else "Sin username"
-
-        if expulsado_ok:
-            bot.reply_to(
-                message,
-                f"🚫 {mencion_html} fue <b>baneado del grupo y de la API</b>.\n"
-                f"🗑 Mensajes/contenido eliminado: <code>{mensajes_borrados}</code>.\n"
-                f"🌐 API baneados: {'✅' if api_ok else '⚠️'}"
-            )
-        else:
-            bot.reply_to(
-                message,
-                f"⚠️ Se borraron <code>{mensajes_borrados}</code> mensaje(s), "
-                f"pero Telegram devolvió error al banear: <code>{escape(error_telegram[:120])}</code>"
-            )
-
-        try:
-            detalle_error = (
-                f"\n⚠️ <b>Error TG:</b> <code>{escape(error_telegram[:120])}</code>"
-                if error_telegram
-                else ""
-            )
-            bot.send_message(
-                chat_id=ADMIN_ID,
-                text=(
-                    "🚫 <b>USUARIO BLOQUEADO (/block)</b>\n\n"
-                    f"👤 <b>Nombre:</b> {escape(nombre_usuario)}\n"
-                    f"📱 <b>Usuario:</b> {username_texto}\n"
-                    f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
-                    f"🏠 <b>Grupo:</b> {nombre_grupo} (<code>{chat_id}</code>)\n\n"
-                    f"🗑 <b>Contenido borrado:</b> {mensajes_borrados} mensaje(s)\n"
-                    f"🔨 <b>Telegram:</b> {'✅ Baneado' if expulsado_ok else '❌ Error'}\n"
-                    f"🌐 <b>API baneados:</b> {'✅ Registrado' if api_ok else '⚠️ Error'}\n\n"
-                    f"🛡 <b>Ejecutado por:</b> {escape(baneado_por)} (<code>{ejecutor.id}</code>)\n"
-                    f"📝 <b>Motivo:</b> {escape(motivo)}"
-                    f"{detalle_error}"
-                )
-            )
-        except Exception:
-            pass
+    def handler_block_y_bloq(message):
+        ejecutar_comando_block(bot, message)
 
 
     # ========================================================
