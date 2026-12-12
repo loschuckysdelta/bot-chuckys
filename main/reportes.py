@@ -310,7 +310,6 @@ def extraer_comando_base(texto: str) -> str:
     primer_token = texto.strip().split()[0].lower()
     if not primer_token.startswith("/"):
         return ""
-    # Normaliza "/start@mi_bot" -> "/start"
     return primer_token.split("@")[0]
 
 
@@ -324,7 +323,6 @@ def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
     user_id = int(message.from_user.id)
     msg_id = int(message.message_id)
 
-    # Los admins nunca son filtrados ni se borran sus mensajes
     if es_admin_o_staff(bot, chat_id, user_id):
         registrar_mensaje_admin(chat_id, msg_id)
         return False
@@ -337,7 +335,6 @@ def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
     clave = (chat_id, cmd_base)
     registros = historial_comandos.setdefault(clave, [])
 
-    # Mantener solo los envíos dentro de la ventana de tiempo
     registros = [
         item for item in registros
         if (ahora - item[0]) <= SPAM_CMD_VENTANA_SEGUNDOS
@@ -348,7 +345,6 @@ def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
     total_mensajes = len(registros)
     usuarios_distintos = len({item[1] for item in registros})
 
-    # Solo borrar si hay spam real (varias personas pidiendo el mismo comando o ráfaga repetida)
     es_spam = (
         usuarios_distintos >= SPAM_CMD_MIN_USUARIOS
         and total_mensajes >= SPAM_CMD_MIN_MENSAJES
@@ -573,7 +569,6 @@ def procesar_infraccion_palabra(bot, message, palabra_detectada):
     usuario_id = usuario.id
     chat_id = message.chat.id
 
-    # Nunca tocar mensajes ni sancionar a admins del bot o admins del grupo
     if es_admin_o_staff(bot, chat_id, usuario_id):
         registrar_mensaje_admin(chat_id, message.message_id)
         return
@@ -729,7 +724,6 @@ def registrar_reportes(bot):
 
     # ========================================================
     # GESTIÓN DE ADMINS DEL BOT EN JSON (/addadmin, /deladmin, /admins)
-    # NUNCA SE BORRAN LOS MENSAJES DE LOS ADMINS
     # ========================================================
 
     @bot.message_handler(commands=["addadmin"])
@@ -765,7 +759,7 @@ def registrar_reportes(bot):
                 message,
                 f"✅ <b>Admin agregado a la base JSON:</b>\n"
                 f"🆔 ID: <code>{nuevo_id}</code>\n"
-                f"🔐 Ya puede usar <code>/bloq</code> en los grupos."
+                f"🔐 Ya puede usar <code>/block</code> en los grupos."
             )
         else:
             bot.reply_to(
@@ -864,26 +858,24 @@ def registrar_reportes(bot):
 
 
     # ========================================================
-    # /BLOQ (Y /BLOCK): RESPONDES AL MENSAJE/VIDEO -> BORRA TODO + BANEA EN GRUPO + BANEA EN API
-    # JAMÁS BORRA MENSAJES DE ADMINS
+    # /BLOCK (Y /BLOQ): RESPONDES AL MENSAJE/VIDEO -> BORRA TODO + BANEA EN GRUPO + BANEA EN API
     # ========================================================
 
     @bot.message_handler(
-        commands=["bloq", "block"],
+        commands=["block", "bloq"],
         func=lambda message: (
             message.chat
             and message.chat.type in ["group", "supergroup"]
             and message.from_user
         )
     )
-    def comando_bloq(message):
+    def comando_block(message):
         chat_id = message.chat.id
         ejecutor = message.from_user
 
         if es_admin_o_staff(bot, chat_id, ejecutor.id):
             registrar_mensaje_admin(chat_id, message.message_id)
 
-        # Solo usuarios autorizados en admins_bot.json pueden ejecutar /bloq
         if not es_admin_bot(ejecutor.id):
             evaluar_y_limpiar_spam_comando(bot, message)
             return
@@ -892,7 +884,7 @@ def registrar_reportes(bot):
             bot.reply_to(
                 message,
                 "⚠️ <b>Uso correcto:</b>\n"
-                "Responde al mensaje, foto o video de la persona y escribe <code>/bloq</code>."
+                "Responde al mensaje, foto o video de la persona y escribe <code>/block</code>."
             )
             return
 
@@ -900,7 +892,6 @@ def registrar_reportes(bot):
         usuario_objetivo = mensaje_objetivo.from_user
         usuario_id = usuario_objetivo.id
 
-        # Proteger a admins del bot y administradores/creadores del grupo
         if es_admin_o_staff(bot, chat_id, usuario_id):
             registrar_mensaje_admin(chat_id, mensaje_objetivo.message_id)
             bot.reply_to(message, "❌ No puedes bloquear ni borrar mensajes de un administrador.")
@@ -910,7 +901,7 @@ def registrar_reportes(bot):
         motivo = (
             partes_cmd[1].strip()
             if len(partes_cmd) > 1 and partes_cmd[1].strip()
-            else "Bloqueado con /bloq"
+            else "Bloqueado con /block"
         )
 
         # 1. Borrar el mensaje/video respondido + TODO lo que esa persona envió en el grupo
@@ -933,7 +924,7 @@ def registrar_reportes(bot):
             expulsado_ok = True
         except Exception as err_ban:
             error_telegram = str(err_ban)
-            print("❌ ERROR EN /BLOQ TELEGRAM:", err_ban)
+            print("❌ ERROR EN /BLOCK TELEGRAM:", err_ban)
 
         # 3. Asegurar usuario en /api/users y banear en /api/baneados
         nombre_usuario = usuario_objetivo.first_name or "Sin nombre"
@@ -982,7 +973,7 @@ def registrar_reportes(bot):
             bot.send_message(
                 chat_id=ADMIN_ID,
                 text=(
-                    "🚫 <b>USUARIO BLOQUEADO (/bloq)</b>\n\n"
+                    "🚫 <b>USUARIO BLOQUEADO (/block)</b>\n\n"
                     f"👤 <b>Nombre:</b> {escape(nombre_usuario)}\n"
                     f"📱 <b>Usuario:</b> {username_texto}\n"
                     f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
@@ -1402,7 +1393,6 @@ def registrar_reportes(bot):
 
     # ========================================================
     # 🔍 ANTI-SPAM DE CUALQUIER OTRO COMANDO (/comando) EN EL GRUPO
-    # Si 1 persona lo usa, NO borra. Si varias personas hacen spam, BORRA.
     # ========================================================
 
     @bot.message_handler(
@@ -1421,7 +1411,6 @@ def registrar_reportes(bot):
 
     # ========================================================
     # ⚠️ FILTRO: 1ER AVISO -> AL 2DO INTENTO BORRA TODO, EXPULSA Y BANEA EN API
-    # JAMÁS TOCA MENSAJES DE ADMINS
     # ========================================================
 
     @bot.message_handler(
@@ -1449,7 +1438,6 @@ def registrar_reportes(bot):
         usuario_id = usuario.id
         chat_id = message.chat.id
 
-        # Si es admin del bot o admin/creador del grupo, registrar como protegido y salir
         if es_admin_o_staff(bot, chat_id, usuario_id):
             registrar_mensaje_admin(chat_id, message.message_id)
             return
