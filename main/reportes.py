@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import unicodedata
 import requests
 
@@ -49,6 +50,11 @@ PALABRAS_PROHIBIDAS = [
     "entra a mi perfil",
     "al interno",
 ]
+
+# Configuración Anti-Spam de Comandos en el grupo
+SPAM_CMD_VENTANA_SEGUNDOS = 20   # Tiempo en el que se evalúa la ráfaga
+SPAM_CMD_MIN_MENSAJES = 3        # Mínimo de mensajes repetidos para considerar spam
+SPAM_CMD_MIN_USUARIOS = 2        # O mínimo de personas distintas repitiendo el comando
 
 
 # ============================================================
@@ -139,14 +145,15 @@ cargar_admins_json()
 avisos_en_memoria = {}
 mensajes_en_memoria = {}
 autor_por_mensaje = {}
-# Registro de IDs de mensajes enviados por admins para jamás tocarlos
 mensajes_de_admins = set()
+
+# historial_comandos[(chat_id, comando_base)] = [(timestamp, user_id, message_id), ...]
+historial_comandos = {}
 
 
 def registrar_mensaje_admin(chat_id: int, message_id: int):
     mensajes_de_admins.add((int(chat_id), int(message_id)))
     if len(mensajes_de_admins) > 5000:
-        # Mantener tamaño acotado sin perder los más recientes
         recientes = sorted(mensajes_de_admins)[-3000:]
         mensajes_de_admins.clear()
         mensajes_de_admins.update(recientes)
@@ -195,7 +202,6 @@ def registrar_mensaje_memoria(chat_id: int, user_id: int, message_id: int):
     uid = int(user_id)
     mid = int(message_id)
 
-    # Nunca registrar mensajes de admins del bot en la lista de borrado
     if es_admin_bot(uid):
         registrar_mensaje_admin(cid, mid)
         return
@@ -253,7 +259,6 @@ def borrar_todo_contenido_usuario(
     if mensaje_actual_id is not None:
         mid_objetivo = int(mensaje_actual_id)
         ids_a_borrar.add(mid_objetivo)
-        # Incluir álbumes/ráfagas enviados juntos exclusivamente por ese mismo usuario
         for offset in range(-15, 16):
             candidato = mid_objetivo + offset
             if candidato <= 0:
@@ -264,7 +269,6 @@ def borrar_todo_contenido_usuario(
             if dueno == uid:
                 ids_a_borrar.add(candidato)
 
-    # Filtrar cualquier mensaje perteneciente a admins o al comando actual
     ids_limpios = set()
     for mid in ids_a_borrar:
         if proteger_message_id is not None and int(mid) == int(proteger_message_id):
@@ -294,6 +298,82 @@ def borrar_todo_contenido_usuario(
 
     limpiar_estado_usuario_memoria(cid, uid)
     return borrados
+
+
+# ============================================================
+# DETECTOR DE SPAM DE COMANDOS (/comando) EN EL GRUPO
+# ============================================================
+
+def extraer_comando_base(texto: str) -> str:
+    if not texto:
+        return ""
+    primer_token = texto.strip().split()[0].lower()
+    if not primer_token.startswith("/"):
+        return ""
+    # Normaliza "/start@mi_bot" -> "/start"
+    return primer_token.split("@")[0]
+
+
+def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
+    """
+    Si una persona usa un comando normalmente, NO borra nada.
+    Si varias personas o varios mensajes repiten el mismo comando en pocos segundos (spam),
+    borra todos los mensajes de esa ráfaga de spam.
+    """
+    chat_id = int(message.chat.id)
+    user_id = int(message.from_user.id)
+    msg_id = int(message.message_id)
+
+    # Los admins nunca son filtrados ni se borran sus mensajes
+    if es_admin_o_staff(bot, chat_id, user_id):
+        registrar_mensaje_admin(chat_id, msg_id)
+        return False
+
+    cmd_base = extraer_comando_base(message.text or "")
+    if not cmd_base:
+        return False
+
+    ahora = time.time()
+    clave = (chat_id, cmd_base)
+    registros = historial_comandos.setdefault(clave, [])
+
+    # Mantener solo los envíos dentro de la ventana de tiempo
+    registros = [
+        item for item in registros
+        if (ahora - item[0]) <= SPAM_CMD_VENTANA_SEGUNDOS
+    ]
+    registros.append((ahora, user_id, msg_id))
+    historial_comandos[clave] = registros
+
+    total_mensajes = len(registros)
+    usuarios_distintos = len({item[1] for item in registros})
+
+    # Solo borrar si hay spam real (varias personas pidiendo el mismo comando o ráfaga repetida)
+    es_spam = (
+        usuarios_distintos >= SPAM_CMD_MIN_USUARIOS
+        and total_mensajes >= SPAM_CMD_MIN_MENSAJES
+    ) or (total_mensajes >= (SPAM_CMD_MIN_MENSAJES + 1))
+
+    if not es_spam:
+        return False
+
+    ids_a_borrar = []
+    for _, _, m_id in registros:
+        if (chat_id, m_id) not in mensajes_de_admins:
+            ids_a_borrar.append(m_id)
+
+    if ids_a_borrar:
+        unicos = sorted(set(ids_a_borrar), reverse=True)
+        try:
+            bot.delete_messages(chat_id=chat_id, message_ids=unicos)
+        except Exception:
+            for m_id in unicos:
+                try:
+                    bot.delete_message(chat_id=chat_id, message_id=m_id)
+                except Exception:
+                    pass
+
+    return True
 
 
 # ============================================================
@@ -636,6 +716,9 @@ def registrar_reportes(bot):
         if message.chat and message.chat.type in ["group", "supergroup"]:
             if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
                 registrar_mensaje_admin(message.chat.id, message.message_id)
+            else:
+                if evaluar_y_limpiar_spam_comando(bot, message):
+                    return
 
         bot.reply_to(
             message,
@@ -797,11 +880,12 @@ def registrar_reportes(bot):
         chat_id = message.chat.id
         ejecutor = message.from_user
 
-        # Registrar el mensaje del comando como mensaje de admin para protegerlo siempre
-        registrar_mensaje_admin(chat_id, message.message_id)
+        if es_admin_o_staff(bot, chat_id, ejecutor.id):
+            registrar_mensaje_admin(chat_id, message.message_id)
 
         # Solo usuarios autorizados en admins_bot.json pueden ejecutar /bloq
         if not es_admin_bot(ejecutor.id):
+            evaluar_y_limpiar_spam_comando(bot, message)
             return
 
         if not message.reply_to_message or not message.reply_to_message.from_user:
@@ -816,7 +900,7 @@ def registrar_reportes(bot):
         usuario_objetivo = mensaje_objetivo.from_user
         usuario_id = usuario_objetivo.id
 
-        # Proteger a admins del bot y administradores/creadores del grupo (no se banean ni se borran sus mensajes)
+        # Proteger a admins del bot y administradores/creadores del grupo
         if es_admin_o_staff(bot, chat_id, usuario_id):
             registrar_mensaje_admin(chat_id, mensaje_objetivo.message_id)
             bot.reply_to(message, "❌ No puedes bloquear ni borrar mensajes de un administrador.")
@@ -830,7 +914,6 @@ def registrar_reportes(bot):
         )
 
         # 1. Borrar el mensaje/video respondido + TODO lo que esa persona envió en el grupo
-        #    sin tocar jamás ningún mensaje de admins
         mensajes_borrados = borrar_todo_contenido_usuario(
             bot=bot,
             chat_id=chat_id,
@@ -876,7 +959,6 @@ def registrar_reportes(bot):
         mencion_html = formatear_mencion_html(usuario_objetivo)
         username_texto = f"@{escape(username_usuario)}" if username_usuario else "Sin username"
 
-        # Confirmación en el grupo
         if expulsado_ok:
             bot.reply_to(
                 message,
@@ -891,7 +973,6 @@ def registrar_reportes(bot):
                 f"pero Telegram devolvió error al banear: <code>{escape(error_telegram[:120])}</code>"
             )
 
-        # Reporte detallado al ADMIN_ID principal
         try:
             detalle_error = (
                 f"\n⚠️ <b>Error TG:</b> <code>{escape(error_telegram[:120])}</code>"
@@ -932,6 +1013,9 @@ def registrar_reportes(bot):
         if message.chat and message.chat.type in ["group", "supergroup"]:
             if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
                 registrar_mensaje_admin(message.chat.id, message.message_id)
+            else:
+                if evaluar_y_limpiar_spam_comando(bot, message):
+                    return
 
         if not message.reply_to_message:
             bot.reply_to(
@@ -1317,6 +1401,25 @@ def registrar_reportes(bot):
 
 
     # ========================================================
+    # 🔍 ANTI-SPAM DE CUALQUIER OTRO COMANDO (/comando) EN EL GRUPO
+    # Si 1 persona lo usa, NO borra. Si varias personas hacen spam, BORRA.
+    # ========================================================
+
+    @bot.message_handler(
+        func=lambda message: (
+            message.chat
+            and message.chat.type in ["group", "supergroup"]
+            and message.from_user
+            and not message.from_user.is_bot
+            and bool(message.text and message.text.strip().startswith("/"))
+        ),
+        content_types=["text"]
+    )
+    def controlar_spam_comandos_grupo(message):
+        evaluar_y_limpiar_spam_comando(bot, message)
+
+
+    # ========================================================
     # ⚠️ FILTRO: 1ER AVISO -> AL 2DO INTENTO BORRA TODO, EXPULSA Y BANEA EN API
     # JAMÁS TOCA MENSAJES DE ADMINS
     # ========================================================
@@ -1327,7 +1430,7 @@ def registrar_reportes(bot):
             and message.chat.type in ["group", "supergroup"]
             and message.from_user
             and not message.from_user.is_bot
-            and not (message.text and message.text.startswith("/"))
+            and not (message.text and message.text.strip().startswith("/"))
         ),
         content_types=[
             "text",
