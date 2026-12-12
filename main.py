@@ -1,7 +1,9 @@
 
 import os
+
+import requests
 import telebot
-from telebot.apihelper import ApiTelegramException
+from telebot.apihelper import ApiException, ApiTelegramException
 
 from main.start import registrar_start
 from main.botones import registrar_botones
@@ -45,8 +47,11 @@ if __name__ == "__main__":
         print(f"✅ BOT AUTORIZADO: @{info.username}")
 
     except ApiTelegramException as error:
-        print(f"❌ TOKEN RECHAZADO POR TELEGRAM: {error}")
-        raise SystemExit(1)
+        print(f"❌ TELEGRAM RECHAZÓ LA VERIFICACIÓN DEL BOT (código {error.error_code})")
+        raise SystemExit(1) from None
+    except (ApiException, requests.RequestException):
+        print("❌ NO SE PUDO CONECTAR CON TELEGRAM PARA VERIFICAR EL BOT")
+        raise SystemExit(1) from None
 
     # Verificar acceso al chat privado antes de ejecutar comandos de grupos
     registrar_verificacion_privado(bot)

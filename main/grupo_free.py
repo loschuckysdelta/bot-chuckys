@@ -8,8 +8,10 @@ TIMEOUT = (4, 8)
 
 def _es_miembro_grupo(bot, uid):
     try:
-        estado = bot.get_chat_member(ID_GRUPO, uid).status
-        return estado in ("member", "administrator", "creator")
+        miembro = bot.get_chat_member(ID_GRUPO, uid)
+        return miembro.status in ("member", "administrator", "creator") or (
+            miembro.status == "restricted" and miembro.is_member
+        )
     except Exception:
         return False
 

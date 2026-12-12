@@ -230,11 +230,12 @@ def enviar_contenido(bot, chat_id, datos, usuario=None):
 
 
 def url_boton_valida(url):
-    if url.startswith("tg://"):
+    if not url.startswith(("tg://", "https://", "http://")):
+        return False
+    try:
         return bool(urlparse(url).netloc)
-    if url.startswith(("https://", "http://")):
-        return bool(urlparse(url).netloc)
-    return False
+    except ValueError:
+        return False
 
 
 # ============================================================

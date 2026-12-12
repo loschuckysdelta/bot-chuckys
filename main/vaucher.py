@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import threading
-from telebot import types
+from telebot import types, util
 
 # ========================================================
 # 1. ENDPOINTS DE LAS APIs
@@ -1040,12 +1040,7 @@ def registrar_vaucher(bot):
 
         user_id = message.from_user.id
 
-        comando = (
-            message.text
-            .split()[0]
-            .replace("/", "")
-            .lower()
-        )
+        comando = util.extract_command(message.text).lower()
 
         endpoint = f"/{comando}"
 

@@ -1,9 +1,11 @@
 import json
+from html import escape
 import os
 import threading
 import time
 import requests
 import telebot
+from telebot.handler_backends import ContinueHandling
 
 
 # =========================================================
@@ -811,7 +813,7 @@ def registrar_guardar(bot):
                 bot.reply_to(
                     message,
                     "❌ <b>ERROR DE TELEGRAM</b>\n\n"
-                    f"<code>{error}</code>",
+                    f"<code>{escape(str(error))}</code>",
                     parse_mode="HTML"
                 )
 
@@ -820,7 +822,7 @@ def registrar_guardar(bot):
             bot.reply_to(
                 message,
                 "❌ <b>ERROR AL ENTREGAR EL CONTENIDO</b>\n\n"
-                f"<code>{error}</code>\n\n"
+                f"<code>{escape(str(error))}</code>\n\n"
                 "Tu intercambio no fue registrado.",
                 parse_mode="HTML"
             )
@@ -831,13 +833,15 @@ def registrar_guardar(bot):
 
     @bot.message_handler(content_types=["photo"])
     def recibir_foto(message):
+        if not message.from_user:
+            return ContinueHandling()
         usuario_id = message.from_user.id
 
         with pendientes_lock:
             activo = usuario_id in contenidos_pendientes
 
         if not activo:
-            return
+            return ContinueHandling()
 
         bot.reply_to(
             message,
@@ -853,13 +857,15 @@ def registrar_guardar(bot):
 
     @bot.message_handler(content_types=["video"])
     def recibir_video(message):
+        if not message.from_user:
+            return ContinueHandling()
         usuario_id = message.from_user.id
 
         with pendientes_lock:
             activo = usuario_id in contenidos_pendientes
 
         if not activo:
-            return
+            return ContinueHandling()
 
         video = message.video
         file_unique_id = video.file_unique_id
@@ -881,13 +887,15 @@ def registrar_guardar(bot):
         ]
     )
     def contenido_no_permitido(message):
+        if not message.from_user:
+            return ContinueHandling()
         usuario_id = message.from_user.id
 
         with pendientes_lock:
             activo = usuario_id in contenidos_pendientes
 
         if not activo:
-            return
+            return ContinueHandling()
 
         bot.reply_to(
             message,
@@ -924,4 +932,3 @@ def registrar_guardar(bot):
             "<code>/guardar</code>",
             parse_mode="HTML"
         )
-```[cite: 1]

@@ -37,8 +37,8 @@ def registrar_verificacion_privado(bot):
             ahora = time.monotonic()
             llave = (message.chat.id, usuario.id)
             with _LOCK:
-                ultimo = _AVISOS.get(llave, 0)
-                mostrar = (ahora - ultimo) >= _ESPERA_AVISO
+                ultimo = _AVISOS.get(llave)
+                mostrar = ultimo is None or (ahora - ultimo) >= _ESPERA_AVISO
                 if mostrar:
                     _AVISOS[llave] = ahora
                 # Evitar crecimiento ilimitado con muchos usuarios.
