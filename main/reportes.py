@@ -93,6 +93,19 @@ def es_admin_bot(user_id: int) -> bool:
     return int(user_id) in cargar_admins_json()
 
 
+def es_admin_o_staff(bot, chat_id: int, user_id: int) -> bool:
+    """Devuelve True si el usuario es admin del bot (JSON) o admin/creador del grupo."""
+    if es_admin_bot(user_id):
+        return True
+    try:
+        miembro = bot.get_chat_member(int(chat_id), int(user_id))
+        if miembro.status in ["administrator", "creator"]:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def agregar_admin_json(nuevo_id: int) -> bool:
     lista = cargar_admins_json()
     nuevo_id = int(nuevo_id)
@@ -126,6 +139,17 @@ cargar_admins_json()
 avisos_en_memoria = {}
 mensajes_en_memoria = {}
 autor_por_mensaje = {}
+# Registro de IDs de mensajes enviados por admins para jamás tocarlos
+mensajes_de_admins = set()
+
+
+def registrar_mensaje_admin(chat_id: int, message_id: int):
+    mensajes_de_admins.add((int(chat_id), int(message_id)))
+    if len(mensajes_de_admins) > 5000:
+        # Mantener tamaño acotado sin perder los más recientes
+        recientes = sorted(mensajes_de_admins)[-3000:]
+        mensajes_de_admins.clear()
+        mensajes_de_admins.update(recientes)
 
 
 def _cargar_mensajes_json():
@@ -140,6 +164,8 @@ def _cargar_mensajes_json():
             if len(partes) == 2:
                 cid = int(partes[0])
                 uid = int(partes[1])
+                if es_admin_bot(uid):
+                    continue
                 lista_ids = [int(x) for x in ids]
                 mensajes_en_memoria[(cid, uid)] = lista_ids
                 for mid in lista_ids:
@@ -153,7 +179,7 @@ def _guardar_mensajes_json():
         serializable = {
             f"{cid}:{uid}": ids[-500:]
             for (cid, uid), ids in mensajes_en_memoria.items()
-            if ids
+            if ids and not es_admin_bot(uid)
         }
         with open(MENSAJES_JSON_PATH, "w", encoding="utf-8") as f:
             json.dump(serializable, f, ensure_ascii=False)
@@ -168,6 +194,11 @@ def registrar_mensaje_memoria(chat_id: int, user_id: int, message_id: int):
     cid = int(chat_id)
     uid = int(user_id)
     mid = int(message_id)
+
+    # Nunca registrar mensajes de admins del bot en la lista de borrado
+    if es_admin_bot(uid):
+        registrar_mensaje_admin(cid, mid)
+        return
 
     clave = (cid, uid)
     lista = mensajes_en_memoria.setdefault(clave, [])
@@ -198,11 +229,21 @@ def limpiar_estado_usuario_memoria(chat_id: int, user_id: int):
     _guardar_mensajes_json()
 
 
-def borrar_todo_contenido_usuario(bot, chat_id: int, user_id: int, mensaje_actual_id: int = None) -> int:
+def borrar_todo_contenido_usuario(
+    bot,
+    chat_id: int,
+    user_id: int,
+    mensaje_actual_id: int = None,
+    proteger_message_id: int = None
+) -> int:
     cid = int(chat_id)
     uid = int(user_id)
-    clave = (cid, uid)
 
+    # Jamás borrar mensajes de un admin del bot o admin del grupo
+    if es_admin_o_staff(bot, cid, uid):
+        return 0
+
+    clave = (cid, uid)
     ids_a_borrar = set(mensajes_en_memoria.get(clave, []))
 
     for (c_id, m_id), autor_id in list(autor_por_mensaje.items()):
@@ -212,16 +253,30 @@ def borrar_todo_contenido_usuario(bot, chat_id: int, user_id: int, mensaje_actua
     if mensaje_actual_id is not None:
         mid_objetivo = int(mensaje_actual_id)
         ids_a_borrar.add(mid_objetivo)
-        # Incluir álbumes/ráfagas de videos o fotos enviados juntos por ese mismo usuario
+        # Incluir álbumes/ráfagas enviados juntos exclusivamente por ese mismo usuario
         for offset in range(-15, 16):
             candidato = mid_objetivo + offset
             if candidato <= 0:
+                continue
+            if (cid, candidato) in mensajes_de_admins:
                 continue
             dueno = autor_por_mensaje.get((cid, candidato))
             if dueno == uid:
                 ids_a_borrar.add(candidato)
 
-    lista_ordenada = sorted(ids_a_borrar, reverse=True)
+    # Filtrar cualquier mensaje perteneciente a admins o al comando actual
+    ids_limpios = set()
+    for mid in ids_a_borrar:
+        if proteger_message_id is not None and int(mid) == int(proteger_message_id):
+            continue
+        if (cid, int(mid)) in mensajes_de_admins:
+            continue
+        dueno_mid = autor_por_mensaje.get((cid, int(mid)))
+        if dueno_mid is not None and dueno_mid != uid:
+            continue
+        ids_limpios.add(int(mid))
+
+    lista_ordenada = sorted(ids_limpios, reverse=True)
     borrados = 0
 
     for i in range(0, len(lista_ordenada), 100):
@@ -438,15 +493,10 @@ def procesar_infraccion_palabra(bot, message, palabra_detectada):
     usuario_id = usuario.id
     chat_id = message.chat.id
 
-    if es_admin_bot(usuario_id):
+    # Nunca tocar mensajes ni sancionar a admins del bot o admins del grupo
+    if es_admin_o_staff(bot, chat_id, usuario_id):
+        registrar_mensaje_admin(chat_id, message.message_id)
         return
-
-    try:
-        miembro = bot.get_chat_member(chat_id, usuario_id)
-        if miembro.status in ["administrator", "creator"]:
-            return
-    except Exception as error:
-        print("⚠️ No pude verificar estado del miembro:", error)
 
     nombre_usuario = usuario.first_name or "Sin nombre"
     username_usuario = usuario.username or ""
@@ -583,6 +633,10 @@ def registrar_reportes(bot):
 
     @bot.message_handler(commands=["miid"])
     def comando_miid(message):
+        if message.chat and message.chat.type in ["group", "supergroup"]:
+            if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+                registrar_mensaje_admin(message.chat.id, message.message_id)
+
         bot.reply_to(
             message,
             "🆔 <b>Tu ID:</b>\n\n"
@@ -592,10 +646,15 @@ def registrar_reportes(bot):
 
     # ========================================================
     # GESTIÓN DE ADMINS DEL BOT EN JSON (/addadmin, /deladmin, /admins)
+    # NUNCA SE BORRAN LOS MENSAJES DE LOS ADMINS
     # ========================================================
 
     @bot.message_handler(commands=["addadmin"])
     def comando_addadmin(message):
+        if message.chat and message.chat.type in ["group", "supergroup"]:
+            if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+                registrar_mensaje_admin(message.chat.id, message.message_id)
+
         if int(message.from_user.id) != int(ADMIN_ID):
             return
 
@@ -634,6 +693,10 @@ def registrar_reportes(bot):
 
     @bot.message_handler(commands=["deladmin"])
     def comando_deladmin(message):
+        if message.chat and message.chat.type in ["group", "supergroup"]:
+            if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+                registrar_mensaje_admin(message.chat.id, message.message_id)
+
         if int(message.from_user.id) != int(ADMIN_ID):
             return
 
@@ -675,6 +738,10 @@ def registrar_reportes(bot):
 
     @bot.message_handler(commands=["admins"])
     def comando_listar_admins(message):
+        if message.chat and message.chat.type in ["group", "supergroup"]:
+            if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+                registrar_mensaje_admin(message.chat.id, message.message_id)
+
         if not es_admin_bot(message.from_user.id):
             return
 
@@ -692,7 +759,7 @@ def registrar_reportes(bot):
 
 
     # ========================================================
-    # /PRIVADO (BLOQUEADO COMO COMANDO DIRECTO)
+    # /PRIVADO (BLOQUEADO COMO COMANDO DIRECTO PARA NO-ADMINS)
     # ========================================================
 
     @bot.message_handler(
@@ -705,12 +772,17 @@ def registrar_reportes(bot):
         )
     )
     def comando_privado_bloqueado(message):
+        if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+            registrar_mensaje_admin(message.chat.id, message.message_id)
+            return
+
         registrar_mensaje_memoria(message.chat.id, message.from_user.id, message.message_id)
         procesar_infraccion_palabra(bot, message, "/privado")
 
 
     # ========================================================
     # /BLOQ (Y /BLOCK): RESPONDES AL MENSAJE/VIDEO -> BORRA TODO + BANEA EN GRUPO + BANEA EN API
+    # JAMÁS BORRA MENSAJES DE ADMINS
     # ========================================================
 
     @bot.message_handler(
@@ -724,6 +796,9 @@ def registrar_reportes(bot):
     def comando_bloq(message):
         chat_id = message.chat.id
         ejecutor = message.from_user
+
+        # Registrar el mensaje del comando como mensaje de admin para protegerlo siempre
+        registrar_mensaje_admin(chat_id, message.message_id)
 
         # Solo usuarios autorizados en admins_bot.json pueden ejecutar /bloq
         if not es_admin_bot(ejecutor.id):
@@ -741,18 +816,11 @@ def registrar_reportes(bot):
         usuario_objetivo = mensaje_objetivo.from_user
         usuario_id = usuario_objetivo.id
 
-        # Proteger a otros admins del bot y administradores del grupo
-        if es_admin_bot(usuario_id):
-            bot.reply_to(message, "❌ No puedes usar /bloq contra un administrador del bot.")
+        # Proteger a admins del bot y administradores/creadores del grupo (no se banean ni se borran sus mensajes)
+        if es_admin_o_staff(bot, chat_id, usuario_id):
+            registrar_mensaje_admin(chat_id, mensaje_objetivo.message_id)
+            bot.reply_to(message, "❌ No puedes bloquear ni borrar mensajes de un administrador.")
             return
-
-        try:
-            miembro_objetivo = bot.get_chat_member(chat_id, usuario_id)
-            if miembro_objetivo.status in ["administrator", "creator"]:
-                bot.reply_to(message, "❌ No puedes usar /bloq contra un administrador del grupo.")
-                return
-        except Exception:
-            pass
 
         partes_cmd = (message.text or "").split(maxsplit=1)
         motivo = (
@@ -762,11 +830,13 @@ def registrar_reportes(bot):
         )
 
         # 1. Borrar el mensaje/video respondido + TODO lo que esa persona envió en el grupo
+        #    sin tocar jamás ningún mensaje de admins
         mensajes_borrados = borrar_todo_contenido_usuario(
             bot=bot,
             chat_id=chat_id,
             user_id=usuario_id,
-            mensaje_actual_id=mensaje_objetivo.message_id
+            mensaje_actual_id=mensaje_objetivo.message_id,
+            proteger_message_id=message.message_id
         )
 
         # 2. Banear permanentemente del grupo en Telegram
@@ -859,6 +929,10 @@ def registrar_reportes(bot):
         ]
     )
     def comando_reportar(message):
+        if message.chat and message.chat.type in ["group", "supergroup"]:
+            if es_admin_o_staff(bot, message.chat.id, message.from_user.id):
+                registrar_mensaje_admin(message.chat.id, message.message_id)
+
         if not message.reply_to_message:
             bot.reply_to(
                 message,
@@ -887,6 +961,14 @@ def registrar_reportes(bot):
             bot.reply_to(
                 message,
                 "⚠️ No puedes reportar tu propio contenido."
+            )
+            return
+
+        if es_admin_o_staff(bot, chat_origen, usuario_reportado_id):
+            registrar_mensaje_admin(chat_origen, mensaje_original_id)
+            bot.reply_to(
+                message,
+                "❌ No puedes reportar contenido de un administrador."
             )
             return
 
@@ -1011,6 +1093,14 @@ def registrar_reportes(bot):
             bot.answer_callback_query(
                 call.id,
                 "❌ Datos inválidos.",
+                show_alert=True
+            )
+            return
+
+        if es_admin_o_staff(bot, chat_origen, usuario_id):
+            bot.answer_callback_query(
+                call.id,
+                "❌ No puedes banear a un administrador.",
                 show_alert=True
             )
             return
@@ -1154,6 +1244,14 @@ def registrar_reportes(bot):
             )
             return
 
+        if es_admin_o_staff(bot, chat_origen, usuario_id):
+            bot.answer_callback_query(
+                call.id,
+                "❌ No puedes mutear a un administrador.",
+                show_alert=True
+            )
+            return
+
         permisos = types.ChatPermissions(
             can_send_messages=False,
             can_send_audios=False,
@@ -1220,6 +1318,7 @@ def registrar_reportes(bot):
 
     # ========================================================
     # ⚠️ FILTRO: 1ER AVISO -> AL 2DO INTENTO BORRA TODO, EXPULSA Y BANEA EN API
+    # JAMÁS TOCA MENSAJES DE ADMINS
     # ========================================================
 
     @bot.message_handler(
@@ -1246,6 +1345,11 @@ def registrar_reportes(bot):
         usuario = message.from_user
         usuario_id = usuario.id
         chat_id = message.chat.id
+
+        # Si es admin del bot o admin/creador del grupo, registrar como protegido y salir
+        if es_admin_o_staff(bot, chat_id, usuario_id):
+            registrar_mensaje_admin(chat_id, message.message_id)
+            return
 
         registrar_mensaje_memoria(chat_id, usuario_id, message.message_id)
 
