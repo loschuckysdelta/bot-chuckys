@@ -758,11 +758,14 @@ def ejecutar_comando_block(bot, message):
     if es_admin_o_staff(bot, chat_id, ejecutor.id):
         registrar_mensaje_admin(chat_id, message.message_id)
 
-    if not es_admin_bot(ejecutor.id):
+    if getattr(message, "sender_chat", None) or not es_admin_bot(ejecutor.id):
         evaluar_y_limpiar_spam_comando(bot, message)
         return
 
-    if not message.reply_to_message or not message.reply_to_message.from_user:
+    if (
+        not message.reply_to_message or not message.reply_to_message.from_user
+        or getattr(message.reply_to_message, "sender_chat", None)
+    ):
         bot.reply_to(
             message,
             "⚠️ <b>Uso correcto:</b>\n"
@@ -789,27 +792,20 @@ def ejecutar_comando_block(bot, message):
         else "Bloqueado por administración"
     )
 
-    # 1. Borrar el mensaje/sticker/video respondido + TODO lo que esa persona envió en el grupo
-    mensajes_borrados = borrar_todo_contenido_usuario(
-        bot=bot,
-        chat_id=chat_id,
-        user_id=usuario_id,
-        mensaje_actual_id=mensaje_objetivo.message_id,
-        proteger_message_id=message.message_id
-    )
-
-    # 2. Banear permanentemente del grupo en Telegram
+    # Telegram puede revocar el historial del usuario sin depender del índice local.
     expulsado_ok = False
     error_telegram = ""
     try:
-        bot.ban_chat_member(
+        expulsado_ok = bot.ban_chat_member(
             chat_id=chat_id,
-            user_id=usuario_id
-        )
-        expulsado_ok = True
+            user_id=usuario_id,
+            revoke_messages=True
+        ) is True
+        if not expulsado_ok:
+            error_telegram = "Telegram no confirmó la operación"
     except Exception as err_ban:
         error_telegram = str(err_ban)
-        print("❌ ERROR EN /BLOCK TELEGRAM:", err_ban)
+        print("❌ ERROR EN /BLOCK TELEGRAM:", type(err_ban).__name__)
 
     # 3. Asegurar usuario en /api/users y banear en /api/baneados
     nombre_usuario = usuario_objetivo.first_name or "Sin nombre"
@@ -822,33 +818,50 @@ def ejecutar_comando_block(bot, message):
         username=username_usuario
     )
 
-    api_ok, _ = banear_usuario_api(
+    banear_usuario_api(
         telegram_id=usuario_id,
         baneado_por=baneado_por,
         motivo=motivo
     )
 
-    # 4. Limpiar estado del usuario
-    limpiar_estado_usuario_memoria(chat_id, usuario_id)
+    try:
+        registro = consultar_bloqueo_api(usuario_id)
+        api_ok = bool(registro and registro["botBloqueado"])
+    except (requests.RequestException, ValueError) as error_api:
+        print("⚠️ No se pudo verificar /BLOCK en la API:", type(error_api).__name__)
+        api_ok = False
+
+    if expulsado_ok:
+        limpiar_estado_usuario_memoria(chat_id, usuario_id)
+        estado_telegram = "✅ Baneo confirmado con eliminación del historial del usuario solicitada a Telegram."
+    else:
+        estado_telegram = (
+            "⚠️ Telegram no confirmó el baneo ni el borrado completo. "
+            "Se intentó borrar el contenido identificado; puede quedar historial."
+        )
+        try:
+            borrar_todo_contenido_usuario(
+                bot=bot,
+                chat_id=chat_id,
+                user_id=usuario_id,
+                mensaje_actual_id=mensaje_objetivo.message_id,
+                proteger_message_id=message.message_id
+            )
+        except Exception as error_borrado:
+            print("⚠️ Error en la limpieza de respaldo /BLOCK:", type(error_borrado).__name__)
+            estado_telegram = "⚠️ Telegram no confirmó el baneo y la limpieza de respaldo falló."
 
     nombre_grupo = escape(message.chat.title or "Grupo")
     mencion_html = formatear_mencion_html(usuario_objetivo)
     username_texto = f"@{escape(username_usuario)}" if username_usuario else "Sin username"
+    estado_api = "✅ Bloqueo confirmado" if api_ok else "⚠️ Bloqueo sin confirmar"
 
-    if expulsado_ok:
-        bot.reply_to(
-            message,
-            f"🚫 {mencion_html} fue <b>baneado del grupo y de la API</b>.\n"
-            f"🗑 Mensajes/contenido eliminado: <code>{mensajes_borrados}</code>.\n"
-            f"🌐 API baneados: {'✅' if api_ok else '⚠️'}"
-        )
-    else:
-        bot.reply_to(
-            message,
-            f"⚠️ Se borraron <code>{mensajes_borrados}</code> mensaje(s), "
-            f"pero Telegram devolvió error al banear: <code>{escape(error_telegram[:120])}</code>\n"
-            f"<i>(Verifica que el bot sea Administrador con permiso de Suspender Usuarios)</i>"
-        )
+    bot.reply_to(
+        message,
+        f"👤 {mencion_html}\n"
+        f"<b>Telegram</b> · {estado_telegram}\n"
+        f"<b>API baneados</b> · {estado_api}"
+    )
 
     try:
         detalle_error = (
@@ -859,14 +872,13 @@ def ejecutar_comando_block(bot, message):
         bot.send_message(
             chat_id=ADMIN_ID,
             text=(
-                "🚫 <b>USUARIO BLOQUEADO</b>\n\n"
+                "🚫 <b>RESULTADO DE /BLOQ</b>\n\n"
                 f"👤 <b>Nombre:</b> {escape(nombre_usuario)}\n"
                 f"📱 <b>Usuario:</b> {username_texto}\n"
                 f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
                 f"🏠 <b>Grupo:</b> {nombre_grupo} (<code>{chat_id}</code>)\n\n"
-                f"🗑 <b>Contenido borrado:</b> {mensajes_borrados} mensaje(s)\n"
-                f"🔨 <b>Telegram:</b> {'✅ Baneado' if expulsado_ok else '❌ Error'}\n"
-                f"🌐 <b>API baneados:</b> {'✅ Registrado' if api_ok else '⚠️ Error'}\n\n"
+                f"🔨 <b>Telegram:</b> {estado_telegram}\n"
+                f"🌐 <b>API baneados:</b> {estado_api}\n"
                 f"🛡 <b>Ejecutado por:</b> {escape(baneado_por)} (<code>{ejecutor.id}</code>)\n"
                 f"📝 <b>Motivo:</b> {escape(motivo)}"
                 f"{detalle_error}"
