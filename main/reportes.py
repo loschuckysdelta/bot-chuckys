@@ -592,7 +592,6 @@ def registrar_reportes(bot):
 
     # ========================================================
     # GESTIÓN DE ADMINS DEL BOT EN JSON (/addadmin, /deladmin, /admins)
-    # NO SE BORRAN LOS MENSAJES DE ESTOS COMANDOS
     # ========================================================
 
     @bot.message_handler(commands=["addadmin"])
@@ -624,7 +623,7 @@ def registrar_reportes(bot):
                 message,
                 f"✅ <b>Admin agregado a la base JSON:</b>\n"
                 f"🆔 ID: <code>{nuevo_id}</code>\n"
-                f"🔐 Ya puede usar <code>/block</code> en los grupos."
+                f"🔐 Ya puede usar <code>/bloq</code> en los grupos."
             )
         else:
             bot.reply_to(
@@ -711,23 +710,22 @@ def registrar_reportes(bot):
 
 
     # ========================================================
-    # /BLOCK: RESPONDES AL VIDEO/MENSAJE -> EXPULSA + BORRA TODO SU CONTENIDO + BANEA EN API
-    # NO BORRA TU COMANDO /BLOCK
+    # /BLOQ (Y /BLOCK): RESPONDES AL MENSAJE/VIDEO -> BORRA TODO + BANEA EN GRUPO + BANEA EN API
     # ========================================================
 
     @bot.message_handler(
-        commands=["block"],
+        commands=["bloq", "block"],
         func=lambda message: (
             message.chat
             and message.chat.type in ["group", "supergroup"]
             and message.from_user
         )
     )
-    def comando_block(message):
+    def comando_bloq(message):
         chat_id = message.chat.id
         ejecutor = message.from_user
 
-        # Solo usuarios autorizados en admins_bot.json pueden ejecutar /block
+        # Solo usuarios autorizados en admins_bot.json pueden ejecutar /bloq
         if not es_admin_bot(ejecutor.id):
             return
 
@@ -735,7 +733,7 @@ def registrar_reportes(bot):
             bot.reply_to(
                 message,
                 "⚠️ <b>Uso correcto:</b>\n"
-                "Responde al video, foto o mensaje del usuario y escribe <code>/block</code>."
+                "Responde al mensaje, foto o video de la persona y escribe <code>/bloq</code>."
             )
             return
 
@@ -745,13 +743,13 @@ def registrar_reportes(bot):
 
         # Proteger a otros admins del bot y administradores del grupo
         if es_admin_bot(usuario_id):
-            bot.reply_to(message, "❌ No puedes usar /block contra un administrador del bot.")
+            bot.reply_to(message, "❌ No puedes usar /bloq contra un administrador del bot.")
             return
 
         try:
             miembro_objetivo = bot.get_chat_member(chat_id, usuario_id)
             if miembro_objetivo.status in ["administrator", "creator"]:
-                bot.reply_to(message, "❌ No puedes usar /block contra un administrador del grupo.")
+                bot.reply_to(message, "❌ No puedes usar /bloq contra un administrador del grupo.")
                 return
         except Exception:
             pass
@@ -760,10 +758,10 @@ def registrar_reportes(bot):
         motivo = (
             partes_cmd[1].strip()
             if len(partes_cmd) > 1 and partes_cmd[1].strip()
-            else "Bloqueado con /block"
+            else "Bloqueado con /bloq"
         )
 
-        # 1. Borrar el video/mensaje respondido + TODO el contenido enviado por esa persona en el grupo
+        # 1. Borrar el mensaje/video respondido + TODO lo que esa persona envió en el grupo
         mensajes_borrados = borrar_todo_contenido_usuario(
             bot=bot,
             chat_id=chat_id,
@@ -771,7 +769,7 @@ def registrar_reportes(bot):
             mensaje_actual_id=mensaje_objetivo.message_id
         )
 
-        # 2. Expulsar y banear permanentemente del grupo en Telegram
+        # 2. Banear permanentemente del grupo en Telegram
         expulsado_ok = False
         error_telegram = ""
         try:
@@ -782,7 +780,7 @@ def registrar_reportes(bot):
             expulsado_ok = True
         except Exception as err_ban:
             error_telegram = str(err_ban)
-            print("❌ ERROR EN /BLOCK TELEGRAM:", err_ban)
+            print("❌ ERROR EN /BLOQ TELEGRAM:", err_ban)
 
         # 3. Asegurar usuario en /api/users y banear en /api/baneados
         nombre_usuario = usuario_objetivo.first_name or "Sin nombre"
@@ -808,19 +806,19 @@ def registrar_reportes(bot):
         mencion_html = formatear_mencion_html(usuario_objetivo)
         username_texto = f"@{escape(username_usuario)}" if username_usuario else "Sin username"
 
-        # Confirmación en el grupo respondiendo a tu /block
+        # Confirmación en el grupo
         if expulsado_ok:
             bot.reply_to(
                 message,
-                f"🚫 {mencion_html} fue <b>expulsado y bloqueado</b>.\n"
-                f"🗑 Contenido eliminado: <code>{mensajes_borrados}</code> mensaje(s).\n"
+                f"🚫 {mencion_html} fue <b>baneado del grupo y de la API</b>.\n"
+                f"🗑 Mensajes/contenido eliminado: <code>{mensajes_borrados}</code>.\n"
                 f"🌐 API baneados: {'✅' if api_ok else '⚠️'}"
             )
         else:
             bot.reply_to(
                 message,
                 f"⚠️ Se borraron <code>{mensajes_borrados}</code> mensaje(s), "
-                f"pero Telegram devolvió error al expulsar: <code>{escape(error_telegram[:120])}</code>"
+                f"pero Telegram devolvió error al banear: <code>{escape(error_telegram[:120])}</code>"
             )
 
         # Reporte detallado al ADMIN_ID principal
@@ -833,7 +831,7 @@ def registrar_reportes(bot):
             bot.send_message(
                 chat_id=ADMIN_ID,
                 text=(
-                    "🚫 <b>USUARIO BLOQUEADO (/block)</b>\n\n"
+                    "🚫 <b>USUARIO BLOQUEADO (/bloq)</b>\n\n"
                     f"👤 <b>Nombre:</b> {escape(nombre_usuario)}\n"
                     f"📱 <b>Usuario:</b> {username_texto}\n"
                     f"🆔 <b>ID:</b> <code>{usuario_id}</code>\n"
