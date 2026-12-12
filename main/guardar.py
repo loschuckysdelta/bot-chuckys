@@ -16,8 +16,6 @@ ARCHIVO_INTERCAMBIOS = "intercambios.json"
 API_CONTACTOS = "https://bot-apis-zkmk.vercel.app/api/contactos"
 API_USERS = "https://bot-apis-zkmk.vercel.app/api/users"
 
-COMANDOS_VALIDOS = {"registro", "guardar", "cancelar"}
-
 
 # =========================================================
 # CONTACTOS / REGISTRO
@@ -325,17 +323,6 @@ def crear_barra(transcurrido, total=10):
     vacios = total - transcurrido
 
     return ("🟩" * llenos) + ("⬜" * vacios)
-
-
-def _extraer_comando(texto):
-    """Extrae el nombre del comando sin '/' ni '@bot' en minúsculas."""
-    if not texto or not texto.startswith("/"):
-        return None
-    primer_token = texto.split()[0][1:]
-    if not primer_token:
-        return None
-    nombre_comando = primer_token.split("@")[0].lower()
-    return nombre_comando or None
 
 
 # =========================================================
@@ -937,19 +924,4 @@ def registrar_guardar(bot):
             "<code>/guardar</code>",
             parse_mode="HTML"
         )
-
-    # =====================================================
-    # BORRAR COMANDOS INEXISTENTES AUTOMÁTICAMENTE (SOLO GRUPOS)
-    # =====================================================
-
-    @bot.message_handler(
-        func=lambda msg: bool(msg.text and msg.text.startswith("/"))
-        and msg.chat.type in ("group", "supergroup")
-        and _extraer_comando(msg.text) not in COMANDOS_VALIDOS,
-        content_types=["text"]
-    )
-    def borrar_comando_inexistente(message):
-        try:
-            bot.delete_message(message.chat.id, message.message_id)
-        except Exception as error:
-            print("No se pudo borrar comando inexistente:", error)
+```[cite: 1]
