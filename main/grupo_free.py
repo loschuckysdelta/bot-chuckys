@@ -1,9 +1,30 @@
 import requests
 import telebot
 
+from main.reportes import consultar_bloqueo_api
+
 ID_GRUPO = -1004375169075
 API_CONTACTOS = "https://bot-apis-zkmk.vercel.app/api/contactos"
 TIMEOUT = (4, 8)
+
+
+def _puede_acceder_free(bot, uid):
+    try:
+        bloqueo = consultar_bloqueo_api(uid)
+    except (requests.RequestException, ValueError) as exc:
+        print(f"⚠️ Error verificando bloqueos: {type(exc).__name__}")
+        texto = "⚠️ No se pudo verificar tu acceso al grupo FREE. Inténtalo de nuevo más tarde."
+    else:
+        if not bloqueo or not bloqueo["botBloqueado"]:
+            return True
+        texto = (
+            "🚫 <b>ACCESO DENEGADO</b>\n\n"
+            "Usted se encuentra bloqueado en la aplicación. Por lo tanto, tiene prohibido el acceso a este grupo.\n\n"
+            "Si considera que se trata de un error, comuníquese con la administración."
+        )
+
+    bot.send_message(uid, texto, parse_mode="HTML", reply_markup=telebot.types.ReplyKeyboardRemove())
+    return False
 
 
 def _es_miembro_grupo(bot, uid):
@@ -29,6 +50,8 @@ def _puede_invitar_usuarios(bot):
 
 def _entregar_enlace_invitacion(bot, uid):
     try:
+        if not _puede_acceder_free(bot, uid):
+            return
         if _es_miembro_grupo(bot, uid):
             bot.send_message(
                 uid,
@@ -92,6 +115,8 @@ def registrar_verificacion_free(bot):
 
 def mostrar_menu_verificacion(bot, usuario):
     uid = usuario.id
+    if not _puede_acceder_free(bot, uid):
+        return
     if _es_miembro_grupo(bot, uid):
         bot.send_message(usuario.id, "ℹ️ Ya eres miembro del GRUPO FREE.", parse_mode="Markdown")
         return
@@ -142,6 +167,9 @@ def _procesar_contacto_recibido(bot, message, usuario_original):
     if message.chat.type != "private" or message.from_user.id != uid:
         return
     
+    if not _puede_acceder_free(bot, uid):
+        return
+
     contacto = message.contact
     if not contacto or contacto.user_id != uid:
         bot.send_message(
@@ -192,6 +220,8 @@ def ejecutar_grupo_free(bot, call):
         return
         
     usuario = call.from_user
+    if not _puede_acceder_free(bot, usuario.id):
+        return
     if _es_miembro_grupo(bot, usuario.id):
         bot.send_message(usuario.id, "ℹ️ Ya eres miembro del GRUPO FREE.", parse_mode="Markdown")
         return

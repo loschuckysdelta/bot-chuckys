@@ -520,6 +520,54 @@ def asegurar_usuario_api(
 # BANEAR EN API
 # ============================================================
 
+def consultar_bloqueo_api(telegram_id):
+    """Busca el registro en la lista paginada. Lanza un error si la consulta es incompleta."""
+    pagina = 1
+    vistos = set()
+    paginacion = None
+    registro = None
+    while True:
+        respuesta = requests.get(API_BANEADOS, params={"page": pagina}, timeout=(4, 8))
+        respuesta.raise_for_status()
+        datos = respuesta.json()
+        if not isinstance(datos, dict) or datos.get("success") is not True:
+            raise ValueError("Respuesta inválida de la API de baneados")
+
+        total = datos.get("total")
+        paginas = datos.get("pages")
+        baneados = datos.get("baneados")
+        if (
+            type(total) is not int or total < 0
+            or type(paginas) is not int or paginas < 0
+            or (total > 0 and paginas < pagina)
+            or datos.get("page") != pagina or not isinstance(baneados, list)
+            or (paginacion is not None and paginacion != (total, paginas))
+        ):
+            raise ValueError("Paginación inválida o modificada durante la consulta")
+        paginacion = (total, paginas)
+
+        for item in baneados:
+            if not isinstance(item, dict):
+                raise ValueError("Registro de bloqueo inválido")
+            uid = item.get("telegramId")
+            if type(uid) is not int and not (
+                isinstance(uid, str) and uid.isascii() and uid.isdecimal()
+            ):
+                raise ValueError("telegramId inválido")
+            uid = int(uid)
+            if uid <= 0 or uid in vistos or type(item.get("botBloqueado")) is not bool:
+                raise ValueError("Registro de bloqueo inválido o repetido")
+            vistos.add(uid)
+            if uid == telegram_id:
+                registro = item
+
+        if pagina >= paginas:
+            if len(vistos) != total:
+                raise ValueError("La lista de baneados está incompleta")
+            return registro
+        pagina += 1
+
+
 def banear_usuario_api(
     telegram_id,
     baneado_por,
@@ -832,6 +880,75 @@ def ejecutar_comando_block(bot, message):
 # REGISTRAR MÓDULO
 # ============================================================
 
+def ejecutar_comando_unbloq(bot, message):
+    ejecutor = message.from_user
+    if not ejecutor or getattr(message, "sender_chat", None) or not es_admin_bot(ejecutor.id):
+        bot.reply_to(message, "⛔ Solo los administradores autorizados pueden usar /unbloq.")
+        return
+
+    registrar_mensaje_admin(message.chat.id, message.message_id)
+    partes = (message.text or "").split()
+    respuesta = message.reply_to_message
+    objetivo = getattr(respuesta, "from_user", None)
+    if len(partes) == 1 and objetivo and not getattr(respuesta, "sender_chat", None):
+        usuario_id = objetivo.id
+    elif len(partes) == 2 and partes[1].isascii() and partes[1].isdecimal() and len(partes[1]) <= 16:
+        usuario_id = int(partes[1])
+        if respuesta and (not objetivo or getattr(respuesta, "sender_chat", None) or objetivo.id != usuario_id):
+            usuario_id = 0
+    else:
+        usuario_id = 0
+
+    if not 0 < usuario_id < 2**52:
+        bot.reply_to(
+            message, "⚠️ Usa <code>/unbloq ID</code> o responde al mensaje del usuario con <code>/unbloq</code>."
+        )
+        return
+
+    try:
+        registro = consultar_bloqueo_api(usuario_id)
+    except (requests.RequestException, ValueError):
+        bot.reply_to(message, "⚠️ No se pudo verificar el bloqueo en la API. Inténtalo de nuevo.")
+        return
+
+    if not registro or not registro["botBloqueado"]:
+        bot.reply_to(message, "ℹ️ El usuario no tiene un bloqueo activo en la aplicación.")
+        return
+
+    motivo = registro.get("motivoBloqueo")
+    fecha = registro.get("fechaBloqueo")
+    # La API no indica gravedad. Solo el motivo estándar del bloqueo administrativo
+    # se reconoce como apto para desbloqueo directo; los demás requieren revisión.
+    if motivo != "Bloqueado por administración" or not isinstance(fecha, str) or not fecha.strip():
+        bot.reply_to(message, "🛡 Este bloqueo requiere una revisión autorizada.")
+        return
+
+    try:
+        cambio = requests.delete(API_BANEADOS, json={"telegramId": usuario_id}, timeout=(4, 8))
+        cambio.raise_for_status()
+        if cambio.status_code != 204:
+            datos = cambio.json()
+            if not isinstance(datos, dict) or datos.get("success") is not True:
+                raise ValueError("La API no confirmó el desbloqueo")
+
+        registro = consultar_bloqueo_api(usuario_id)
+        if registro and registro["botBloqueado"]:
+            raise ValueError("El bloqueo sigue activo en la API")
+    except (requests.RequestException, ValueError):
+        bot.reply_to(message, "⚠️ No se pudo confirmar el desbloqueo en la API. Revisa su estado antes de repetirlo.")
+        return
+
+    try:
+        resultado = bot.unban_chat_member(message.chat.id, usuario_id, only_if_banned=True)
+        if resultado is not True:
+            raise ValueError("Telegram no confirmó el desbloqueo")
+    except Exception:
+        bot.reply_to(message, "⚠️ El desbloqueo quedó confirmado en la aplicación. Revisa el bloqueo del grupo en Telegram.")
+        return
+
+    bot.reply_to(message, f"✅ Usuario <code>{usuario_id}</code> desbloqueado en la aplicación y en este grupo.")
+
+
 def registrar_reportes(bot):
     print(f"✅ Módulo reportes.py cargado | Grupo principal: {GRUPO_PRINCIPAL_ID}")
 
@@ -1007,6 +1124,10 @@ def registrar_reportes(bot):
     )
     def handler_block_y_bloq(message):
         ejecutar_comando_block(bot, message)
+
+    @bot.message_handler(commands=["unbloq"], chat_types=["group", "supergroup"])
+    def handler_unbloq(message):
+        ejecutar_comando_unbloq(bot, message)
 
 
     # ========================================================
