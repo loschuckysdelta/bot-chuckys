@@ -1,3 +1,4 @@
+from main.navegacion import navegacion, proteger_callback, responder
 import html
 import requests
 
@@ -71,7 +72,7 @@ def botonera_unirse():
 # MENSAJE DE CANAL OBLIGATORIO
 # ============================================================
 
-def mensaje_unirse(bot, chat_id):
+def mensaje_unirse(bot, chat_id, origen=None):
     texto = (
         "🚨 <b>ACCESO RESTRINGIDO</b>\n\n"
         "Para utilizar este bot debes pertenecer "
@@ -84,18 +85,8 @@ def mensaje_unirse(bot, chat_id):
         "<b>las funciones del bot permanecerán bloqueadas.</b>"
     )
 
-    try:
-        bot.send_message(
-            chat_id,
-            texto,
-            parse_mode="HTML",
-            reply_markup=botonera_unirse()
-        )
-    except ApiTelegramException as e:
-        if e.error_code != 403:
-            print(f"[TELEGRAM] Error enviando mensaje de canal: {e.error_code} - {e.description}")
-    except Exception as e:
-        print(f"[BOT] Error enviando mensaje de canal: {e}")
+    navegacion(bot).mostrar(chat_id, texto, foto=None, markup=botonera_unirse(),
+                            origen=origen, ambito="principal")
 
 
 # ============================================================
@@ -186,7 +177,7 @@ def registrar_usuario_api(usuario):
 # MOSTRAR MENÚ PRINCIPAL
 # ============================================================
 
-def mostrar_menu(bot, chat_id, usuario):
+def mostrar_menu(bot, chat_id, usuario, origen=None):
     nombre_seguro = html.escape(usuario.first_name or "Usuario")
 
     caption = (
@@ -196,34 +187,8 @@ def mostrar_menu(bot, chat_id, usuario):
         "👇 <b>Selecciona una opción:</b>"
     )
 
-    try:
-        bot.send_photo(
-            chat_id,
-            photo=URL_IMAGEN_MENU,
-            caption=caption,
-            parse_mode="HTML",
-            reply_markup=botonera_principal()
-        )
-    except ApiTelegramException as e:
-        if e.error_code == 403:
-            # Usuario bloqueó el bot
-            return
-
-        if e.error_code != 400:
-            print(f"[TELEGRAM] Error de imagen del menú: {e.error_code} - {e.description}")
-
-        try:
-            bot.send_message(
-                chat_id,
-                caption,
-                parse_mode="HTML",
-                reply_markup=botonera_principal()
-            )
-        except Exception as send_error:
-            print(f"[TELEGRAM] No se pudo enviar menú de texto: {send_error}")
-
-    except Exception as e:
-        print(f"[BOT] Error mostrando menú: {e}")
+    navegacion(bot).mostrar(chat_id, caption, foto=URL_IMAGEN_MENU,
+                            markup=botonera_principal(), origen=origen, ambito="principal")
 
 
 # ============================================================
@@ -245,37 +210,14 @@ def registrar_start(bot):
         mostrar_menu(bot, message.chat.id, message.from_user)
 
     @bot.callback_query_handler(func=lambda call: call.data == "verificar_canal")
+    @proteger_callback(bot)
     def verificar_canal(call):
-        user_id = call.from_user.id
-
-        if esta_en_canal(bot, user_id):
-            registrar_usuario_api(call.from_user)
-
-            try:
-                bot.answer_callback_query(
-                    call.id,
-                    "✅ Verificación completada",
-                    show_alert=False
-                )
-            except Exception as e:
-                print(f"[TELEGRAM] Error respondiendo callback: {e}")
-
-            try:
-                bot.delete_message(call.message.chat.id, call.message.message_id)
-            except Exception:
-                pass
-
-            mostrar_menu(bot, call.message.chat.id, call.from_user)
+        if call.message.chat.type != "private":
+            responder(bot, call)
             return
-
-        try:
-            bot.answer_callback_query(
-                call.id,
-                (
-                    "🚨 Todavía no perteneces al canal.\n\n"
-                    "Únete primero y vuelve a verificar."
-                ),
-                show_alert=True
-            )
-        except Exception as e:
-            print(f"[TELEGRAM] Error enviando alerta de verificación: {e}")
+        if not esta_en_canal(bot, call.from_user.id):
+            responder(bot, call, "🚨 Todavía no perteneces al canal. Únete primero y vuelve a verificar.", True)
+            return
+        responder(bot, call, "✅ Verificación completada")
+        registrar_usuario_api(call.from_user)
+        mostrar_menu(bot, call.message.chat.id, call.from_user, origen=call.message)

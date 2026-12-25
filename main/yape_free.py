@@ -1,3 +1,4 @@
+from main.navegacion import navegacion, volver
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 def ejecutar_yape_free(bot, call):
@@ -15,14 +16,6 @@ def ejecutar_yape_free(bot, call):
         "Obténlo completamente gratis acá abajo en la opción beta."
     )
 
-    try:
-        bot.send_photo(
-            chat_id,
-            photo=imagen_url,
-            caption=caption_text,
-            parse_mode="HTML",
-            reply_markup=markup
-        )
-    except Exception as error:
-        print(f"⚠️ No se pudo enviar imagen: {error}")
-        bot.send_message(chat_id, caption_text, parse_mode="HTML", reply_markup=markup)
+
+    navegacion(bot).mostrar(chat_id, caption_text, foto=imagen_url,
+                            markup=volver(markup), origen=call.message)

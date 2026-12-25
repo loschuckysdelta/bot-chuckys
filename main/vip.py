@@ -8,6 +8,8 @@ from urllib.parse import quote
 import requests
 from telebot import types
 
+from main.navegacion import navegacion, proteger_callback, responder, volver
+
 CHAT_ID = -1004361223083
 ADMIN_IDS = {7219427873, 8635600472}
 API_BASE = "https://bot-apis-zkmk.vercel.app"
@@ -76,6 +78,11 @@ def descripcion_vencimiento(membership):
 
 
 def register_vip(bot):
+    ui = navegacion(bot)
+
+    def editar(call, texto, markup):
+        return ui.mostrar(call.message.chat.id, texto, markup=markup, origen=call.message)
+
     @bot.message_handler(commands=["vip"])
     def vip_menu(message):
         if not is_vip_admin(message):
@@ -91,18 +98,14 @@ def register_vip(bot):
             "📅 La membresía comienza cuando la API confirma el ingreso.\n\n"
             "Elige una opción del panel para continuar:"
         )
-        try:
-            bot.send_photo(message.chat.id, VIP_IMAGE, caption=panel_text,
-                           reply_markup=keyboard, parse_mode="HTML")
-        except Exception:
-            log.exception("No se pudo cargar la imagen VIP; se enviará texto")
-            bot.send_message(message.chat.id, panel_text, reply_markup=keyboard, parse_mode="HTML")
+        ui.mostrar(message.chat.id, panel_text, foto=VIP_IMAGE, markup=keyboard,
+                   ambito=("vip", message.from_user.id))
 
     @bot.message_handler(commands=["vip_lista", "vip_miembros"])
     def vip_lista(message):
         if not is_vip_admin(message):
             return
-        enviar_lista(message.chat.id, 0)
+        enviar_lista(message.chat.id, 0, usuario=message.from_user.id)
 
     def leer_miembros():
         members = api("GET", "/api/vip").get("memberships")
@@ -130,7 +133,7 @@ def register_vip(bot):
         except (TypeError, ValueError, OverflowError):
             return "❔ Fecha inválida"
 
-    def enviar_lista(chat_id, pagina=0, message_id=None):
+    def enviar_lista(chat_id, pagina=0, call=None, usuario=None):
         try:
             members = leer_miembros()
             members.sort(key=lambda m: str(m.get("telegramUserId") or ""))
@@ -160,33 +163,33 @@ def register_vip(bot):
             if nav:
                 keyboard.row(*nav)
             keyboard.add(types.InlineKeyboardButton("🔄 Actualizar", callback_data=f"viplist:{pagina}"))
-            text = "\n".join(lines)
-            if message_id is not None:
-                try:
-                    bot.edit_message_text(text, chat_id, message_id, reply_markup=keyboard, parse_mode="HTML")
-                    return
-                except Exception as error:
-                    if "message is not modified" in str(error).lower():
-                        return
-                    log.warning("No se pudo editar lista VIP: %s", error)
-            bot.send_message(chat_id, text, reply_markup=keyboard, parse_mode="HTML")
+            volver(keyboard, "vipadmin:volver")
+            ui.mostrar(chat_id, "\n".join(lines), markup=keyboard,
+                       origen=call.message if call else None,
+                       ambito=("vip", usuario) if usuario else None)
+            if call and call.data.startswith("viplist:"):
+                responder(bot, call)
         except Exception:
             log.exception("No se pudo cargar la lista VIP")
-            bot.send_message(chat_id, "⚠️ No pude cargar la lista VIP. La API debe devolver 'memberships' como lista.")
+            aviso = "⚠️ No pude cargar la lista VIP. La API debe devolver 'memberships' como lista."
+            if call:
+                responder(bot, call, aviso, True)
+            else:
+                bot.send_message(chat_id, aviso)
 
     @bot.callback_query_handler(func=lambda c: bool(c.data and c.data.startswith(("viplist:", "vipdetail:", "vipremove:", "vipconfirm:"))))
+    @proteger_callback(bot)
     def miembros_callbacks(call):
         if not call.from_user or call.from_user.id not in ADMIN_IDS or call.message.chat.type != "private":
             bot.answer_callback_query(call.id, "Solo administradores", show_alert=True)
             return
         parts = call.data.split(":")
-        bot.answer_callback_query(call.id)
         if parts[0] == "viplist":
             try:
                 pagina = int(parts[1])
             except (IndexError, ValueError):
                 pagina = 0
-            enviar_lista(call.message.chat.id, pagina, call.message.message_id)
+            enviar_lista(call.message.chat.id, pagina, call=call)
             return
         if len(parts) != 3 or not parts[1].isdecimal() or not parts[2].isdigit():
             bot.answer_callback_query(call.id, "⚠️ Acción inválida.", show_alert=True)
@@ -200,15 +203,12 @@ def register_vip(bot):
                     return
                 keyboard = types.InlineKeyboardMarkup()
                 keyboard.add(types.InlineKeyboardButton("🚫 Retirar del grupo", callback_data=f"vipremove:{uid}:{pagina}"))
-                keyboard.add(types.InlineKeyboardButton("⬅️ Volver a miembros", callback_data=f"viplist:{pagina}"))
-                bot.edit_message_text(
+                volver(keyboard, f"viplist:{pagina}")
+                editar(call,
                     "👑 <b>MEMBRESÍA VIP</b>\n\n" + format_member(member) +
                     "\n" + dias_restantes(member),
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=keyboard,
-                    parse_mode="HTML"
-                )
+                    keyboard)
+                responder(bot, call)
             except Exception:
                 log.exception("No se pudo consultar miembro VIP %s", uid)
                 bot.answer_callback_query(call.id, "⚠️ Error consultando la membresía.", show_alert=True)
@@ -216,16 +216,15 @@ def register_vip(bot):
             keyboard = types.InlineKeyboardMarkup()
             keyboard.add(types.InlineKeyboardButton("✅ Sí, retirar", callback_data=f"vipconfirm:{uid}:{pagina}"))
             keyboard.add(types.InlineKeyboardButton("❌ Cancelar", callback_data=f"viplist:{pagina}"))
+            volver(keyboard, f"vipdetail:{uid}:{pagina}")
             try:
-                bot.edit_message_text(
+                editar(call,
                     f"⚠️ ¿Retirar del grupo VIP al usuario <code>{uid}</code>?\nEsta acción no se puede deshacer automáticamente.",
-                    call.message.chat.id,
-                    call.message.message_id,
-                    reply_markup=keyboard,
-                    parse_mode="HTML"
-                )
+                    keyboard)
+                responder(bot, call)
             except Exception:
-                pass
+                log.exception("No se pudo mostrar la confirmación VIP")
+                responder(bot, call, "⚠️ No se pudo abrir la confirmación.", True)
         elif parts[0] == "vipconfirm":
             if int(uid) in ADMIN_IDS:
                 bot.answer_callback_query(call.id, "⛔ No se puede retirar a un administrador configurado.", show_alert=True)
@@ -234,7 +233,7 @@ def register_vip(bot):
                 bot.ban_chat_member(CHAT_ID, int(uid))
                 bot.unban_chat_member(CHAT_ID, int(uid), only_if_banned=True)
                 bot.answer_callback_query(call.id, f"✅ Usuario {uid} retirado del grupo.", show_alert=True)
-                enviar_lista(call.message.chat.id, pagina, call.message.message_id)
+                enviar_lista(call.message.chat.id, pagina, call=call)
             except Exception:
                 log.exception("Fallo al retirar usuario VIP %s", uid)
                 bot.answer_callback_query(call.id, "❌ No se pudo retirar al usuario. Verifica permisos.", show_alert=True)
@@ -288,11 +287,11 @@ def register_vip(bot):
             bot.reply_to(message, "⚠️ No se pudo consultar esta membresía en la API.")
 
     @bot.callback_query_handler(func=lambda call: bool(call.data and call.data.startswith("vipadmin:")))
+    @proteger_callback(bot)
     def vip_admin_actions(call):
         if call.from_user.id not in ADMIN_IDS or call.message.chat.type != "private":
             bot.answer_callback_query(call.id, "Solo administradores", show_alert=True)
             return
-        bot.answer_callback_query(call.id)
         action = call.data.split(":", 1)[1]
         
         if action == "generar":
@@ -306,14 +305,9 @@ def register_vip(bot):
                 "Elige el plan. Se creará un enlace de un solo uso, válido 24 horas.\n"
                 "Los días del plan se cuentan desde la activación registrada en la API."
             )
-            try:
-                bot.edit_message_caption(text_generar, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-            except Exception:
-                try:
-                    bot.edit_message_text(text_generar, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-                except Exception:
-                    pass
-                
+            editar(call, text_generar, kb)
+            responder(bot, call)
+
         elif action == "volver":
             kb = types.InlineKeyboardMarkup(row_width=2)
             kb.add(types.InlineKeyboardButton("🔗 Generar enlace VIP", callback_data="vipadmin:generar"))
@@ -322,14 +316,9 @@ def register_vip(bot):
             kb.add(types.InlineKeyboardButton("ℹ️ Ayuda", callback_data="vipadmin:ayuda"))
             
             panel_text = "👑 <b>LOSCHUCKYS | PANEL VIP</b>\nSelecciona una opción:"
-            try:
-                bot.edit_message_caption(panel_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-            except Exception:
-                try:
-                    bot.edit_message_text(panel_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-                except Exception:
-                    pass
-                
+            ui.mostrar(call.message.chat.id, panel_text, foto=VIP_IMAGE, markup=kb, origen=call.message)
+            responder(bot, call)
+
         elif action == "estado":
             send_status_callback(call)
         elif action == "ayuda":
@@ -343,10 +332,10 @@ def register_vip(bot):
                 "• /vip_usuario ID — consultar vencimiento\n\n"
                 "⚠️ Los endpoints /api/vip deben existir en tu API."
             )
-            try:
-                bot.edit_message_text(ayuda_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-            except Exception:
-                pass
+            editar(call, ayuda_text, kb)
+            responder(bot, call)
+        else:
+            responder(bot, call, "⚠️ Acción inválida.", True)
 
     def send_status_callback(call):
         try:
@@ -366,12 +355,14 @@ def register_vip(bot):
             kb.add(types.InlineKeyboardButton("⬅️ Volver al panel", callback_data="vipadmin:volver"))
             
             status_text = f"📊 <b>ESTADO VIP</b>\n\n✅ Vigentes: {active}\n♾️ Permanentes: {permanent}"
-            bot.edit_message_text(status_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
+            editar(call, status_text, kb)
+            responder(bot, call)
         except Exception:
             log.exception("Error resumen VIP")
             bot.answer_callback_query(call.id, "⚠️ No se pudo cargar el estado VIP.", show_alert=True)
 
     @bot.callback_query_handler(func=lambda call: bool(call.data and call.data.startswith("vipplan:")))
+    @proteger_callback(bot)
     def create_link(call):
         if call.from_user.id not in ADMIN_IDS or call.message.chat.type != "private":
             bot.answer_callback_query(call.id, "Solo administradores", show_alert=True)
@@ -402,7 +393,6 @@ def register_vip(bot):
                 "chat_id": CHAT_ID,
             })
             
-            bot.answer_callback_query(call.id, "¡Enlace generado!")
             
             kb = types.InlineKeyboardMarkup()
             kb.add(types.InlineKeyboardButton("⬅️ Volver al panel", callback_data="vipadmin:volver"))
@@ -415,15 +405,7 @@ def register_vip(bot):
                 "📆 Los días del plan comienzan tras activar el ingreso en la API."
             )
             
-            # 3. Como el mensaje original tiene foto, usamos edit_message_caption de manera segura
-            try:
-                bot.edit_message_caption(result_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-            except Exception:
-                try:
-                    bot.edit_message_text(result_text, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-                except Exception:
-                    bot.send_message(call.message.chat.id, result_text, reply_markup=kb, parse_mode="HTML")
-            
+
         except Exception as error:
             log.exception("No se pudo crear o registrar el enlace VIP")
             if invite is not None:
@@ -445,13 +427,10 @@ def register_vip(bot):
             kb = types.InlineKeyboardMarkup()
             kb.add(types.InlineKeyboardButton("⬅️ Volver al panel", callback_data="vipadmin:volver"))
             
-            try:
-                bot.edit_message_caption(msg, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-            except Exception:
-                try:
-                    bot.edit_message_text(msg, call.message.chat.id, call.message.message_id, reply_markup=kb, parse_mode="HTML")
-                except Exception:
-                    bot.send_message(call.message.chat.id, msg, reply_markup=kb, parse_mode="HTML")
+            editar(call, msg, kb)
+            return
+
+        editar(call, result_text, kb)
 
     @bot.chat_member_handler(func=lambda update: update.chat.id == CHAT_ID)
     def on_join(update):

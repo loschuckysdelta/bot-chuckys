@@ -1,3 +1,4 @@
+from main.navegacion import navegacion, proteger_callback
 import os
 import re
 import json
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 ADMIN_ID = 8635600472
 
 # ID DEL GRUPO PRINCIPAL
-GRUPO_PRINCIPAL_ID = -1004375169075
+GRUPO_PRINCIPAL_ID = -1005766067657
 
 # Archivos JSON locales (persisten aunque reinicies el bot)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1302,6 +1303,7 @@ def registrar_reportes(bot):
             and call.data.startswith("rban:")
         )
     )
+    @proteger_callback(bot)
     def callback_banear(call):
         if not es_admin_bot(call.from_user.id):
             bot.answer_callback_query(
@@ -1388,14 +1390,7 @@ def registrar_reportes(bot):
 
         limpiar_estado_usuario_memoria(chat_origen, usuario_id)
 
-        try:
-            bot.edit_message_reply_markup(
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                reply_markup=None
-            )
-        except Exception:
-            pass
+        navegacion(bot).desactivar(call.message.chat.id, call.message.message_id)
 
         estado_contenido = (
             f"✅ {mensajes_borrados} borrado(s)"
@@ -1450,6 +1445,7 @@ def registrar_reportes(bot):
             and call.data.startswith("rmute:")
         )
     )
+    @proteger_callback(bot)
     def callback_mutear(call):
         if not es_admin_bot(call.from_user.id):
             bot.answer_callback_query(
@@ -1513,14 +1509,7 @@ def registrar_reportes(bot):
             )
             return
 
-        try:
-            bot.edit_message_reply_markup(
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                reply_markup=None
-            )
-        except Exception:
-            pass
+        navegacion(bot).desactivar(call.message.chat.id, call.message.message_id)
 
         bot.answer_callback_query(
             call.id,

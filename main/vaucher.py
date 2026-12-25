@@ -1,3 +1,5 @@
+import html
+from main.navegacion import navegacion, proteger_callback, responder
 import io
 import time
 import base64
@@ -421,7 +423,7 @@ def registrar_vaucher(bot):
             f"</pre>"
         )
 
-    def _botones_ejemplo(indice):
+    def _botones_ejemplo(indice, privado):
         servicios = _lista_ejemplos()
         total = len(servicios)
 
@@ -431,7 +433,7 @@ def registrar_vaucher(bot):
         markup = types.InlineKeyboardMarkup(row_width=3)
         markup.row(
             types.InlineKeyboardButton(
-                "⬅️",
+                "⬅️ Volver",
                 callback_data=f"ejemplo_{anterior}"
             ),
             types.InlineKeyboardButton(
@@ -449,6 +451,9 @@ def registrar_vaucher(bot):
                 callback_data="ejemplo_cerrar"
             )
         )
+
+        if privado:
+            markup.row(types.InlineKeyboardButton("🏠 Menú principal", callback_data="volver_inicio"))
 
         return markup
 
@@ -501,167 +506,50 @@ def registrar_vaucher(bot):
         indice = 0
         comando, nombre = servicios[indice]
 
-        msg_espera = bot.reply_to(
-            message,
-            f"⏳ <i>Generando ejemplo de <b>{nombre}</b>...</i>",
-            parse_mode="HTML"
-        )
-
-        imagen, error = _generar_imagen_ejemplo(
-            comando,
-            message.from_user.id
-        )
-
-        try:
-            bot.delete_message(
-                message.chat.id,
-                msg_espera.message_id
-            )
-        except Exception:
-            pass
-
+        ui = navegacion(bot)
+        chat = message.chat.id
+        ambito = ("ejemplos", message.from_user.id)
+        ui.mostrar(chat, f"⏳ <i>Generando ejemplo de <b>{nombre}</b>...</i>", ambito=ambito)
+        imagen, error = _generar_imagen_ejemplo(comando, message.from_user.id)
         if not imagen:
-            bot.reply_to(
-                message,
-                f"❌ <b>No se pudo generar el ejemplo de {nombre}.</b>\n\n"
-                f"<code>{error}</code>",
-                parse_mode="HTML"
-            )
+            ui.mostrar(chat, f"❌ <b>No se pudo generar el ejemplo de {nombre}.</b>\n\n"
+                       f"<code>{html.escape(str(error))}</code>", ambito=ambito)
             return
+        ui.mostrar(chat, _texto_ejemplo(indice), foto=_archivo_imagen_ejemplo(imagen, comando),
+                   clave_media=("ejemplo", comando),
+                   markup=_botones_ejemplo(indice, message.chat.type == "private"), ambito=ambito)
 
-        foto = _archivo_imagen_ejemplo(
-            imagen,
-            comando
-        )
-
-        bot.send_photo(
-            chat_id=message.chat.id,
-            photo=foto,
-            caption=_texto_ejemplo(indice),
-            reply_markup=_botones_ejemplo(indice),
-            parse_mode="HTML",
-            reply_to_message_id=message.message_id
-        )
-
-    @bot.callback_query_handler(
-        func=lambda call: call.data and call.data.startswith("ejemplo_")
-    )
+    @bot.callback_query_handler(func=lambda call: bool(call.data and call.data.startswith("ejemplo_")))
+    @proteger_callback(bot)
     def navegar_ejemplos(call):
-
-        # Contador central: no hace nada.
+        ui = navegacion(bot)
+        chat = call.message.chat.id
         if call.data == "ejemplo_nada":
-            try:
-                bot.answer_callback_query(call.id)
-            except Exception:
-                pass
+            responder(bot, call)
             return
-
-        # Cerrar carrusel.
         if call.data == "ejemplo_cerrar":
-            try:
-                bot.answer_callback_query(call.id)
-            except Exception:
-                pass
-
-            try:
-                bot.delete_message(
-                    call.message.chat.id,
-                    call.message.message_id
-                )
-            except Exception:
-                pass
-            return
-
-        try:
-            indice = int(call.data.split("_", 1)[1])
-        except Exception:
-            try:
-                bot.answer_callback_query(
-                    call.id,
-                    "Ejemplo inválido.",
-                    show_alert=True
-                )
-            except Exception:
-                pass
+            responder(bot, call)
+            ui.cerrar(chat, call.message.message_id)
             return
 
         servicios = _lista_ejemplos()
-
-        if indice < 0 or indice >= len(servicios):
-            try:
-                bot.answer_callback_query(
-                    call.id,
-                    "Ejemplo inválido.",
-                    show_alert=True
-                )
-            except Exception:
-                pass
+        try:
+            indice = int(call.data.split("_", 1)[1])
+            if not 0 <= indice < len(servicios):
+                raise ValueError
+        except ValueError:
+            responder(bot, call, "Ejemplo inválido.", True)
             return
 
         comando, nombre = servicios[indice]
-
-        try:
-            bot.answer_callback_query(
-                call.id,
-                f"Generando {nombre}..."
-            )
-        except Exception:
-            pass
-
-        imagen, error = _generar_imagen_ejemplo(
-            comando,
-            call.from_user.id
-        )
-
+        imagen, error = _generar_imagen_ejemplo(comando, call.from_user.id)
         if not imagen:
-            bot.send_message(
-                call.message.chat.id,
-                f"❌ <b>No se pudo generar el ejemplo de {nombre}.</b>\n\n"
-                f"<code>{error}</code>",
-                parse_mode="HTML"
-            )
+            responder(bot, call, f"❌ No se pudo generar el ejemplo de {nombre}.\n{error}"[:200], True)
             return
-
-        foto = _archivo_imagen_ejemplo(
-            imagen,
-            comando
-        )
-
-        media = types.InputMediaPhoto(
-            media=foto,
-            caption=_texto_ejemplo(indice),
-            parse_mode="HTML"
-        )
-
-        try:
-            bot.edit_message_media(
-                media=media,
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                reply_markup=_botones_ejemplo(indice)
-            )
-        except Exception as e:
-            # Si Telegram no permite editar por algún motivo,
-            # eliminamos el anterior y enviamos uno nuevo.
-            print(f"⚠️ No se pudo editar el ejemplo: {e}")
-
-            try:
-                bot.delete_message(
-                    call.message.chat.id,
-                    call.message.message_id
-                )
-            except Exception:
-                pass
-
-            foto.seek(0)
-
-            bot.send_photo(
-                chat_id=call.message.chat.id,
-                photo=foto,
-                caption=_texto_ejemplo(indice),
-                reply_markup=_botones_ejemplo(indice),
-                parse_mode="HTML"
-            )
+        responder(bot, call)
+        ui.mostrar(chat, _texto_ejemplo(indice), foto=_archivo_imagen_ejemplo(imagen, comando),
+                   clave_media=("ejemplo", comando),
+                   markup=_botones_ejemplo(indice, call.message.chat.type == "private"), origen=call.message)
 
     # ====================================================
     # /resetdb

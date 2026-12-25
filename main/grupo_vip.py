@@ -1,7 +1,7 @@
 
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from urllib.parse import quote
-from telebot.apihelper import ApiTelegramException
+from main.navegacion import navegacion, proteger_callback, responder, volver
 
 IMAGEN_VIP = "https://i.postimg.cc/q7MX4Vdb/image.png"
 VENDEDOR = "ReinaDark_x"
@@ -58,14 +58,8 @@ def ejecutar_grupo_vip(bot, call):
         "👇 <b>Selecciona un plan para continuar:</b>"
     )
 
-    try:
-        bot.send_photo(
-            chat_id, IMAGEN_VIP, caption=texto,
-            reply_markup=markup, parse_mode="HTML", timeout=15
-        )
-    except Exception as error:
-        print(f"⚠️ No se pudo enviar imagen VIP: {error}")
-        bot.send_message(chat_id, texto, reply_markup=markup, parse_mode="HTML")
+    navegacion(bot).mostrar(chat_id, texto, foto=IMAGEN_VIP,
+                            markup=volver(markup), origen=call.message)
 
 
 # ==================================================
@@ -80,27 +74,21 @@ def registrar_planes_vip(bot):
             or call.data == "vip_volver_planes"
         )
     )
+    @proteger_callback(bot)
     def manejar_plan_vip(call):
-
+        if call.message.chat.type != "private":
+            responder(bot, call)
+            return
+        chat_id = call.message.chat.id
+        if call.data == "vip_volver_planes":
+            responder(bot, call)
+            ejecutar_grupo_vip(bot, call)
+            return
+        plan = PLANES_VIP.get(call.data.removeprefix("vip_plan_"))
+        if not plan:
+            responder(bot, call, "❌ Plan no encontrado.", True)
+            return
         try:
-            bot.answer_callback_query(call.id)
-        except ApiTelegramException as error:
-            print(f"⚠️ Error confirmando botón: {error}")
-
-        try:
-            chat_id = call.message.chat.id
-
-            if call.data == "vip_volver_planes":
-                ejecutar_grupo_vip(bot, call)
-                return
-
-            plan_id = call.data.replace("vip_plan_", "", 1)
-            plan = PLANES_VIP.get(plan_id)
-
-            if not plan:
-                bot.send_message(chat_id, "❌ Plan no encontrado.")
-                return
-
             nombre, precio = plan
 
             print(
@@ -137,29 +125,15 @@ def registrar_planes_vip(bot):
                 InlineKeyboardButton(
                     "📋 COPIAR SOLICITUD",
                     copy_text=__import__("telebot").types.CopyTextButton(text=solicitud)
-                ),
-                InlineKeyboardButton(
-                    "🔙 VER OTROS PLANES",
-                    callback_data="vip_volver_planes"
                 )
             )
 
-            bot.send_message(
-                chat_id,
-                texto,
-                parse_mode="HTML",
-                reply_markup=markup
+            navegacion(bot).mostrar(
+                chat_id, texto, markup=volver(markup, "vip_volver_planes", principal=True),
+                origen=call.message,
             )
-
-        except Exception as error:
-            print(f"❌ ERROR EN BOTÓN VIP: {error}")
-
-            try:
-                bot.send_message(
-                    call.message.chat.id,
-                    "❌ No se pudo procesar el plan VIP."
-                )
-            except Exception:
-                pass
+            responder(bot, call)
+        except Exception:
+            responder(bot, call, "❌ No se pudo procesar el plan VIP.", True)
 
     print("✅ BOTONES DE PLANES VIP REGISTRADOS")

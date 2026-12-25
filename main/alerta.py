@@ -1,3 +1,4 @@
+from main.navegacion import navegacion, proteger_callback, responder as responder_callback, volver
 import copy
 import html
 import threading
@@ -78,18 +79,13 @@ def formatear_tiempo(segundos):
     return str(timedelta(seconds=segundos))
 
 
-def responder_callback(bot, call, texto=None, alerta=False):
+def editar_seguro(bot, texto, chat_id, message_id, *, reply_markup=None, parse_mode="HTML"):
     try:
-        bot.answer_callback_query(call.id, text=texto, show_alert=alerta)
+        return navegacion(bot).mostrar(chat_id, texto, message_id=message_id,
+                                       markup=reply_markup, parse_mode=parse_mode)
     except Exception:
-        pass
-
-
-def editar_seguro(bot, texto, chat_id, message_id, **kwargs):
-    try:
-        return bot.edit_message_text(texto, chat_id, message_id, **kwargs)
-    except Exception:
-        return None
+        # Un fallo de actualización del progreso no interrumpe la difusión.
+        return message_id
 
 
 def es_admin(user_id):
@@ -334,8 +330,15 @@ def texto_progreso(titulo, total, procesados, enviados, fallidos, bloqueados, in
 # REGISTRO DEL MÓDULO DE DIFUSIÓN
 # ============================================================
 def registrar_alerta(bot):
+    ui = navegacion(bot)
 
-    def mostrar_panel(chat_id, user_id, message_id=None):
+    def mostrar_vista(call, texto, markup=None, **media):
+        return ui.mostrar(call.message.chat.id, texto, origen=call.message,
+                          ambito=("alerta", call.from_user.id),
+                          markup=volver(markup, "alerta_regresar"), **media)
+
+
+    def mostrar_panel(chat_id, user_id, message_id=None, aviso=None):
         if not es_admin(user_id):
             return
         datos = alertas.get(user_id, nueva_alerta())
@@ -381,14 +384,10 @@ def registrar_alerta(bot):
             "👇 <b>Selecciona una opción para editar:</b>"
         )
 
-        if message_id:
-            resultado = editar_seguro(
-                bot, texto_panel, chat_id, message_id, reply_markup=markup, parse_mode="HTML"
-            )
-            if resultado:
-                return
-
-        bot.send_message(chat_id, texto_panel, reply_markup=markup, parse_mode="HTML")
+        if aviso:
+            texto_panel = f"{aviso}\n\n{texto_panel}"
+        return ui.mostrar(chat_id, texto_panel, message_id=message_id, foto=None,
+                          markup=markup, ambito=("alerta", user_id))
 
     @bot.message_handler(commands=["alerta"])
     def comando_alerta(message):
@@ -407,8 +406,10 @@ def registrar_alerta(bot):
 
     # ==================== FOTO ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_foto")
+    @proteger_callback(bot)
     def alerta_foto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         responder_callback(bot, call)
         markup = types.InlineKeyboardMarkup()
@@ -435,24 +436,28 @@ def registrar_alerta(bot):
             return
         alertas[user_id]["foto"] = message.photo[-1].file_id
         alertas[user_id]["video"] = None
-        bot.send_message(message.chat.id, "✅ <b>Imagen guardada correctamente.</b>", parse_mode="HTML")
-        mostrar_panel(message.chat.id, user_id)
+        mostrar_panel(message.chat.id, user_id, aviso="✅ <b>Imagen guardada correctamente.</b>")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_ver_foto")
+    @proteger_callback(bot)
     def ver_foto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         foto = alertas.get(call.from_user.id, {}).get("foto")
         if not foto:
             responder_callback(bot, call, "❌ No hay imagen configurada.", True)
             return
         responder_callback(bot, call)
-        bot.send_photo(call.message.chat.id, foto)
+        mostrar_vista(call, "", foto=foto)
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_quitar_foto")
+    @proteger_callback(bot)
     def quitar_foto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["foto"] = None
@@ -461,8 +466,10 @@ def registrar_alerta(bot):
 
     # ==================== VIDEO ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_video")
+    @proteger_callback(bot)
     def alerta_video(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         responder_callback(bot, call)
         markup = types.InlineKeyboardMarkup()
@@ -489,24 +496,28 @@ def registrar_alerta(bot):
             return
         alertas[user_id]["video"] = message.video.file_id
         alertas[user_id]["foto"] = None
-        bot.send_message(message.chat.id, "✅ <b>Video guardado correctamente.</b>", parse_mode="HTML")
-        mostrar_panel(message.chat.id, user_id)
+        mostrar_panel(message.chat.id, user_id, aviso="✅ <b>Video guardado correctamente.</b>")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_ver_video")
+    @proteger_callback(bot)
     def ver_video(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         video = alertas.get(call.from_user.id, {}).get("video")
         if not video:
             responder_callback(bot, call, "❌ No hay video configurado.", True)
             return
         responder_callback(bot, call)
-        bot.send_video(call.message.chat.id, video, supports_streaming=True)
+        mostrar_vista(call, "", video=video)
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_quitar_video")
+    @proteger_callback(bot)
     def quitar_video(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["video"] = None
@@ -515,8 +526,10 @@ def registrar_alerta(bot):
 
     # ==================== TEXTO ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_texto")
+    @proteger_callback(bot)
     def alerta_texto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         responder_callback(bot, call)
         markup = types.InlineKeyboardMarkup()
@@ -549,24 +562,29 @@ def registrar_alerta(bot):
             bot.send_message(message.chat.id, "❌ El texto excede el límite de 4096 caracteres.")
             return
         alertas[user_id]["texto"] = message.text
-        bot.send_message(message.chat.id, "✅ <b>Texto guardado exitosamente.</b>", parse_mode="HTML")
-        mostrar_panel(message.chat.id, user_id)
+        mostrar_panel(message.chat.id, user_id, aviso="✅ <b>Texto guardado exitosamente.</b>")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_ver_texto")
+    @proteger_callback(bot)
     def ver_texto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         texto = alertas.get(call.from_user.id, {}).get("texto")
         if not texto:
             responder_callback(bot, call, "❌ No hay texto configurado.", True)
             return
         responder_callback(bot, call)
-        bot.send_message(call.message.chat.id, f"📄 <b>Texto actual:</b>\n\n{texto}", parse_mode="HTML")
+        encabezado = "📄 <b>Texto actual:</b>\n\n"
+        mostrar_vista(call, encabezado + texto if len(texto) <= 4060 else texto, foto=None)
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_quitar_texto")
+    @proteger_callback(bot)
     def quitar_texto(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["texto"] = None
@@ -575,8 +593,10 @@ def registrar_alerta(bot):
 
     # ==================== BOTONES ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_botones")
+    @proteger_callback(bot)
     def alerta_botones(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         responder_callback(bot, call)
         markup = types.InlineKeyboardMarkup()
@@ -622,24 +642,28 @@ def registrar_alerta(bot):
             return
 
         alertas[user_id]["botones"] = botones[:MAX_BOTONES]
-        bot.send_message(message.chat.id, f"✅ <b>{min(len(botones), MAX_BOTONES)} botón(es) guardado(s).</b>", parse_mode="HTML")
-        mostrar_panel(message.chat.id, user_id)
+        mostrar_panel(message.chat.id, user_id, aviso=f"✅ <b>{min(len(botones), MAX_BOTONES)} botón(es) guardado(s).</b>")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_ver_botones")
+    @proteger_callback(bot)
     def ver_botones(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         botones = alertas.get(call.from_user.id, {}).get("botones", [])
         if not botones:
             responder_callback(bot, call, "❌ No hay botones configurados.", True)
             return
         responder_callback(bot, call)
-        bot.send_message(call.message.chat.id, "⌨️ <b>Vista previa de botones:</b>", reply_markup=crear_markup_botones(botones), parse_mode="HTML")
+        mostrar_vista(call, "⌨️ <b>Vista previa de botones:</b>", crear_markup_botones(botones), foto=None)
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_quitar_botones")
+    @proteger_callback(bot)
     def quitar_botones(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
+        bot.clear_step_handler_by_chat_id(call.message.chat.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["botones"] = []
@@ -648,11 +672,14 @@ def registrar_alerta(bot):
 
     # ==================== FIJAR ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_fijar")
+    @proteger_callback(bot)
     def alerta_fijar(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         user_id = call.from_user.id
         if user_id not in alertas:
+            responder_callback(bot, call, "Abre /alerta para preparar una difusión.", True)
             return
         actual = alertas[user_id].get("fijar", False)
         alertas[user_id]["fijar"] = not actual
@@ -661,28 +688,42 @@ def registrar_alerta(bot):
 
     # ==================== PREVIEW ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_preview")
+    @proteger_callback(bot)
     def alerta_preview(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         datos = alertas.get(call.from_user.id, {})
         if not datos.get("texto") and not datos.get("foto") and not datos.get("video"):
             responder_callback(bot, call, "❌ Agrega contenido antes de ver la vista previa.", True)
             return
-        responder_callback(bot, call)
         usuario_preview = {
             "telegramId": call.from_user.id,
             "nombre": call.from_user.first_name or "Administrador",
             "username": call.from_user.username or "",
         }
+        texto = preparar_texto(datos.get("texto"), usuario_preview)
+        foto, video = datos.get("foto"), datos.get("video")
+        markup = crear_markup_botones(datos.get("botones", []))
         try:
-            enviar_contenido(bot, call.message.chat.id, datos, usuario_preview)
-        except Exception as error:
-            bot.send_message(call.message.chat.id, f"❌ <b>Error en la vista previa:</b>\n<code>{html.escape(str(error))}</code>", parse_mode="HTML")
+            if (foto or video) and len(texto) > 1024:
+                # La campaña envía el medio y el texto por separado en este caso.
+                enviar_contenido(bot, call.message.chat.id, datos, usuario_preview)
+            elif video:
+                mostrar_vista(call, texto, markup, video=video)
+            else:
+                mostrar_vista(call, texto, markup, foto=foto)
+        except Exception:
+            responder_callback(bot, call, "❌ Error en la vista previa.", True)
+        else:
+            responder_callback(bot, call)
 
     # ==================== SIGUIENTE / CONFIRMACIÓN ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_siguiente")
+    @proteger_callback(bot)
     def alerta_siguiente(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         user_id = call.from_user.id
         datos = alertas.get(user_id, {})
@@ -715,16 +756,20 @@ def registrar_alerta(bot):
         editar_seguro(bot, resumen, call.message.chat.id, call.message.message_id, reply_markup=markup, parse_mode="HTML")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_regresar")
+    @proteger_callback(bot)
     def alerta_regresar(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         bot.clear_step_handler_by_chat_id(call.message.chat.id)
         responder_callback(bot, call)
         mostrar_panel(call.message.chat.id, call.from_user.id, call.message.message_id)
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_cancelar")
+    @proteger_callback(bot)
     def alerta_cancelar(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         user_id = call.from_user.id
         alertas.pop(user_id, None)
@@ -734,9 +779,11 @@ def registrar_alerta(bot):
 
     # ==================== ENVIAR DIFUSIÓN ====================
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_enviar")
+    @proteger_callback(bot)
     def alerta_enviar(call):
         user_id = call.from_user.id
         if not es_admin(user_id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         datos = alertas.get(user_id)
         if not datos:
@@ -751,7 +798,7 @@ def registrar_alerta(bot):
         difusiones[user_id] = nuevo_estado_difusion()
         responder_callback(bot, call, "🚀 ¡Iniciando difusión masiva!")
 
-        editar_seguro(
+        mensaje_estado = editar_seguro(
             bot,
             "⏳ <b>Conectando con la base de datos...</b>\nObteniendo lista de usuarios activos.",
             call.message.chat.id,
@@ -762,14 +809,16 @@ def registrar_alerta(bot):
 
         hilo = threading.Thread(
             target=ejecutar_difusion,
-            args=(bot, call.message.chat.id, call.message.message_id, user_id, copy.deepcopy(datos)),
+            args=(bot, call.message.chat.id, mensaje_estado, user_id, copy.deepcopy(datos)),
             daemon=True,
         )
         hilo.start()
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_pausar")
+    @proteger_callback(bot)
     def alerta_pausar(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         estado = difusiones.get(call.from_user.id)
         if estado:
@@ -778,8 +827,10 @@ def registrar_alerta(bot):
         responder_callback(bot, call, "⏸ Difusión pausada.")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_continuar")
+    @proteger_callback(bot)
     def alerta_continuar(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         estado = difusiones.get(call.from_user.id)
         if estado:
@@ -788,8 +839,10 @@ def registrar_alerta(bot):
         responder_callback(bot, call, "▶️ Difusión reanudada.")
 
     @bot.callback_query_handler(func=lambda call: call.data == "alerta_cancelar_envio")
+    @proteger_callback(bot)
     def alerta_cancelar_envio(call):
         if not es_admin(call.from_user.id):
+            responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
         estado = difusiones.get(call.from_user.id)
         if estado:

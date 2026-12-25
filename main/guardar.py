@@ -1,3 +1,4 @@
+from main.navegacion import proteger_callback
 import json
 from html import escape
 import os
@@ -438,6 +439,7 @@ def registrar_guardar(bot):
     @bot.callback_query_handler(
         func=lambda call: call.data == "completar_registro_contacto"
     )
+    @proteger_callback(bot)
     def completar_registro_contacto(call):
         usuario = call.from_user
         usuario_id = usuario.id

@@ -1,9 +1,10 @@
 import requests
 import telebot
 
+from main.navegacion import navegacion, responder, volver
 from main.reportes import consultar_bloqueo_api
 
-ID_GRUPO = -1004375169075
+ID_GRUPO = -1005766067657
 API_CONTACTOS = "https://bot-apis-zkmk.vercel.app/api/contactos"
 TIMEOUT = (4, 8)
 
@@ -211,19 +212,19 @@ def _procesar_contacto_recibido(bot, message, usuario_original):
 
 def ejecutar_grupo_free(bot, call):
     """Callback principal disparado por el botón GRUPO FREE."""
-    try:
-        bot.answer_callback_query(call.id)
-    except Exception:
-        pass
-    
     if not call.message or call.message.chat.type != "private":
+        responder(bot, call)
         return
-        
+
     usuario = call.from_user
     if not _puede_acceder_free(bot, usuario.id):
+        responder(bot, call)
         return
     if _es_miembro_grupo(bot, usuario.id):
-        bot.send_message(usuario.id, "ℹ️ Ya eres miembro del GRUPO FREE.", parse_mode="Markdown")
+        responder(bot, call, "ℹ️ Ya eres miembro del GRUPO FREE.", True)
         return
-    
+
+    responder(bot, call)
+    navegacion(bot).mostrar(usuario.id, "👥 <b>GRUPO FREE — VERIFICACIÓN</b>",
+                            markup=volver(), origen=call.message)
     _solicitar_contacto_usuario(bot, usuario)
