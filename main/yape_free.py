@@ -7,13 +7,13 @@ def ejecutar_yape_free(bot, call):
 
     # Creación de la botonera
     markup = InlineKeyboardMarkup()
-    btn_link = InlineKeyboardButton(text="📲 YAPE GRATIS ", url="https://www.yape.com.pe/preguntas-frecuentes/crear-tu-cuenta-yape/como-puedo-descargar-yape")
+    btn_link = InlineKeyboardButton(text="📲 YAPE BETA GRATIS ", url="https://loschuckys.com/yape")
     markup.add(btn_link)
 
     # Texto con el formato solicitado
     caption_text = (
         "💚 <b>YAPE FREE</b>\n\n"
-        "Descarga Yape gratis desde las tiendas oficiales de aplicaciones."
+        "Obténlo completamente gratis acá abajo en la opción beta."
     )
 
 
