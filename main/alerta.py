@@ -1,6 +1,7 @@
 from main.navegacion import navegacion, proteger_callback, responder as responder_callback, volver
 import copy
 import html
+import logging
 import threading
 import time
 from datetime import timedelta
@@ -83,7 +84,8 @@ def editar_seguro(bot, texto, chat_id, message_id, *, reply_markup=None, parse_m
     try:
         return navegacion(bot).mostrar(chat_id, texto, message_id=message_id,
                                        markup=reply_markup, parse_mode=parse_mode)
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).warning("No se pudo editar la vista de alerta: %s", type(exc).__name__)
         # Un fallo de actualización del progreso no interrumpe la difusión.
         return message_id
 
@@ -424,8 +426,8 @@ def registrar_alerta(bot):
             reply_markup=markup,
             parse_mode="HTML",
         )
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
-        bot.register_next_step_handler_by_chat_id(call.message.chat.id, guardar_foto)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
+        bot.esperar_paso(call.message.chat.id, call.from_user.id, guardar_foto)
 
     def guardar_foto(message):
         user_id = message.from_user.id
@@ -457,7 +459,7 @@ def registrar_alerta(bot):
         if not es_admin(call.from_user.id):
             responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["foto"] = None
@@ -484,8 +486,8 @@ def registrar_alerta(bot):
             reply_markup=markup,
             parse_mode="HTML",
         )
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
-        bot.register_next_step_handler_by_chat_id(call.message.chat.id, guardar_video)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
+        bot.esperar_paso(call.message.chat.id, call.from_user.id, guardar_video)
 
     def guardar_video(message):
         user_id = message.from_user.id
@@ -517,7 +519,7 @@ def registrar_alerta(bot):
         if not es_admin(call.from_user.id):
             responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["video"] = None
@@ -548,8 +550,8 @@ def registrar_alerta(bot):
             reply_markup=markup,
             parse_mode="HTML",
         )
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
-        bot.register_next_step_handler_by_chat_id(call.message.chat.id, guardar_texto)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
+        bot.esperar_paso(call.message.chat.id, call.from_user.id, guardar_texto)
 
     def guardar_texto(message):
         user_id = message.from_user.id
@@ -584,7 +586,7 @@ def registrar_alerta(bot):
         if not es_admin(call.from_user.id):
             responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["texto"] = None
@@ -616,8 +618,8 @@ def registrar_alerta(bot):
             reply_markup=markup,
             parse_mode="HTML",
         )
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
-        bot.register_next_step_handler_by_chat_id(call.message.chat.id, guardar_botones)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
+        bot.esperar_paso(call.message.chat.id, call.from_user.id, guardar_botones)
 
     def guardar_botones(message):
         user_id = message.from_user.id
@@ -663,7 +665,7 @@ def registrar_alerta(bot):
         if not es_admin(call.from_user.id):
             responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         user_id = call.from_user.id
         if user_id in alertas:
             alertas[user_id]["botones"] = []
@@ -761,7 +763,7 @@ def registrar_alerta(bot):
         if not es_admin(call.from_user.id):
             responder_callback(bot, call, "⛔ No tienes permisos.", True)
             return
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         responder_callback(bot, call)
         mostrar_panel(call.message.chat.id, call.from_user.id, call.message.message_id)
 
@@ -773,7 +775,7 @@ def registrar_alerta(bot):
             return
         user_id = call.from_user.id
         alertas.pop(user_id, None)
-        bot.clear_step_handler_by_chat_id(call.message.chat.id)
+        bot.cancelar_paso(call.message.chat.id, call.from_user.id)
         responder_callback(bot, call, "Difusión cancelada.")
         editar_seguro(bot, "❌ <b>Difusión cancelada por el administrador.</b>", call.message.chat.id, call.message.message_id, parse_mode="HTML")
 

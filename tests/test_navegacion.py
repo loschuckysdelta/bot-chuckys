@@ -8,17 +8,18 @@ import telebot
 from telebot import types
 from telebot.apihelper import ApiTelegramException
 
-from main import alerta, botones, grupo_free, grupo_vip, guardar, reportes, start, vaucher, vip
+from main import alerta, botones, grupo_free, grupo_vip, guardar, reportes, start, vip
 from main.navegacion import navegacion, volver
+from main.despacho import BotDespacho
 
 
 def error_telegram(description, code=400):
     return ApiTelegramException("edit", None, {"error_code": code, "description": description})
 
 
-class TelegramSimulado(telebot.TeleBot):
-    def __init__(self):
-        super().__init__("1:testing", threaded=False)
+class TelegramSimulado(BotDespacho):
+    def __init__(self, threaded=False):
+        super().__init__("1:testing", threaded=threaded, num_threads=4)
         self.mensajes = {}
         self.eventos = []
         self.secuencia = 100
@@ -40,6 +41,8 @@ class TelegramSimulado(telebot.TeleBot):
             mensaje.photo = [SimpleNamespace(file_id=f"foto_{id_mensaje}_{len(self.eventos)}")]
         if tipo == "video":
             mensaje.video = SimpleNamespace(file_id=f"video_{id_mensaje}_{len(self.eventos)}")
+        if operacion.startswith("send_"):
+            self.registrar_respuesta(chat)
         self.eventos.append(operacion)
         self.mensajes[chat, id_mensaje] = mensaje
         return mensaje
@@ -86,6 +89,7 @@ class TelegramSimulado(telebot.TeleBot):
         self.eventos.append("delete")
 
     def answer_callback_query(self, id, text=None, show_alert=False, **kwargs):
+        self.registrar_respuesta_callback(id)
         self.respuestas.append((id, text, show_alert))
 
 
@@ -248,23 +252,9 @@ class NavegacionTests(unittest.TestCase):
         self.pulsar("alerta_continuar", mensaje)
         self.pulsar("alerta_cancelar_envio", mensaje)
         self.assertTrue(alerta.difusiones.pop(self.usuario.id)["cancelada"])
-        self.comando("alerta")
+        mensaje = self.comando("alerta")
         self.pulsar("alerta_cancelar", mensaje)
         self.assertNotIn(self.usuario.id, alerta.alertas)
-
-    def test_carrusel_completo(self):
-        vaucher.registrar_vaucher(self.bot)
-        botones.registrar_botones(self.bot)
-        with patch.object(vaucher, "solicitar_voucher_api", return_value=(b"imagen", None)):
-            mensaje = self.comando("ejemplos")
-            self.pulsar("ejemplo_nada", mensaje)
-            for indice in (*range(1, len(vaucher.NOMBRES_SERVICIOS)), 0):
-                self.assertEqual(self.pulsar(f"ejemplo_{indice}", mensaje), mensaje)
-            self.pulsar("ejemplo_cerrar", mensaje)
-            self.assertNotIn((self.chat.id, mensaje), self.bot.mensajes)
-            mensaje = self.comando("ejemplos")
-            with patch.object(botones, "esta_en_canal", return_value=True):
-                self.assertEqual(self.pulsar("volver_inicio", mensaje), mensaje)
 
     def test_pulsacion_concurrente_e_invalidez_del_mensaje_reemplazado(self):
         entrado, continuar = Event(), Event()

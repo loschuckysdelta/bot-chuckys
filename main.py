@@ -2,19 +2,10 @@
 import os
 
 import requests
-import telebot
+from main.despacho import BotDespacho
 from telebot.apihelper import ApiException, ApiTelegramException
 
-from main.start import registrar_start
-from main.botones import registrar_botones
-from main.grupo_free import registrar_canje_free
-from main.guardar import registrar_guardar
-from main.alerta import registrar_alerta
-from main.vaucher import registrar_vaucher
-from main.reportes import registrar_reportes
-from main.vip import register_vip
-from main.grupo_vip import registrar_planes_vip
-from main.verificar_privado import registrar_verificacion_privado
+from main.registro import registrar_modulos
 
 # ============================================================
 # CONFIGURACIÓN DEL BOT
@@ -22,7 +13,7 @@ from main.verificar_privado import registrar_verificacion_privado
 
 TOKEN = os.getenv(
     "BOT_TOKEN",
-    "8849210272:AAExrOlfIk3B2UhfwOLnOU0FtJTNp3Z7PME"
+    "9147624464:AAFCLBMMH0ZK0qA_Q9LWcc2hfW4A3Oe6S_Q"
 
 ).strip()
 
@@ -30,9 +21,10 @@ if not TOKEN or TOKEN == "PEGA_AQUI_TU_TOKEN_NUEVO":
     print("❌ CONFIGURA TU NUEVO TOKEN DE BOTFATHER")
     raise SystemExit(1)
 
-bot = telebot.TeleBot(
+bot = BotDespacho(
     TOKEN,
-    parse_mode="HTML"
+    parse_mode="HTML",
+    num_threads=8,
 )
 
 # ============================================================
@@ -44,6 +36,7 @@ if __name__ == "__main__":
     # Verificar token antes de registrar módulos
     try:
         info = bot.get_me()
+        bot.nombre_bot = info.username
         print(f"✅ BOT AUTORIZADO: @{info.username}")
 
     except ApiTelegramException as error:
@@ -53,22 +46,7 @@ if __name__ == "__main__":
         print("❌ NO SE PUDO CONECTAR CON TELEGRAM PARA VERIFICAR EL BOT")
         raise SystemExit(1) from None
 
-    # Verificar acceso al chat privado antes de ejecutar comandos de grupos
-    registrar_verificacion_privado(bot)
-
-    # Registrar sistema VIP
-    register_vip(bot)
-    print("👑 SISTEMA VIP REGISTRADO")
-
-    # Registrar módulos existentes
-    registrar_start(bot)
-    registrar_botones(bot)
-    registrar_canje_free(bot)  # Activar botón CANJEAR MI KEY
-    registrar_planes_vip(bot)
-    registrar_guardar(bot)
-    registrar_alerta(bot)
-    registrar_vaucher(bot)
-    registrar_reportes(bot)
+    registrar_modulos(bot)
 
     print("=" * 45)
     print("🤖 BOT LOS CHUCKYS INICIADO")

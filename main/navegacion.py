@@ -5,10 +5,12 @@ from functools import wraps
 import logging
 from threading import Lock, RLock
 from time import monotonic
+from weakref import WeakValueDictionary
+from main.despacho import comando_actual
 
 import requests
 from telebot import types
-from telebot.apihelper import ApiTelegramException
+from telebot.apihelper import ApiException, ApiTelegramException
 
 log = logging.getLogger(__name__)
 _KEEP = object()
@@ -45,8 +47,8 @@ def volver(markup=None, destino="volver_inicio", principal=False):
 def responder(bot, call, texto=None, alerta=False):
     try:
         bot.answer_callback_query(call.id, text=texto, show_alert=alerta)
-    except (ApiTelegramException, requests.RequestException):
-        log.debug("No se pudo responder el callback")
+    except (ApiException, requests.RequestException) as exc:
+        log.debug("No se pudo responder el callback: %s", type(exc).__name__)
 
 
 def proteger_callback(bot):
@@ -60,7 +62,7 @@ def proteger_callback(bot):
                 return
             chat = call.message.chat.id
             clave = (chat, call.message.message_id)
-            lock = ui.callback_locks[hash(chat) % len(ui.callback_locks)]
+            lock = ui._lock_para(ui.callback_locks, clave, Lock)
             if not lock.acquire(blocking=False):
                 responder(bot, call)
                 return
@@ -75,9 +77,13 @@ def proteger_callback(bot):
                     repetida = ahora - ui.pulsaciones.get(pulsacion, -10) < 0.8
                     if not repetida and not caducado:
                         ui._guardar(ui.pulsaciones, pulsacion, ahora)
-                if caducado or repetida:
+                if caducado:
+                    responder(bot, call, "Este menú ya no está vigente. Escribe el comando nuevamente.", True)
+                    return
+                if repetida:
                     responder(bot, call)
                     return
+                bot.cancelar_paso(chat, call.from_user.id)
                 return funcion(call)
             finally:
                 lock.release()
@@ -89,13 +95,21 @@ class Navegacion:
     def __init__(self, bot):
         self.bot = bot
         self.lock = RLock()
-        self.render_locks = [RLock() for _ in range(128)]
-        self.callback_locks = [Lock() for _ in range(128)]
+        self.render_locks = WeakValueDictionary()
+        self.callback_locks = WeakValueDictionary()
         self.vistas = OrderedDict()
         self.entradas = OrderedDict()
         self.reemplazos = OrderedDict()
         self.pulsaciones = OrderedDict()
         self.archivos = OrderedDict()
+
+    def _lock_para(self, cache, clave, fabrica):
+        with self.lock:
+            lock = cache.get(clave)
+            if lock is None:
+                lock = fabrica()
+                cache[clave] = lock
+            return lock
 
     @staticmethod
     def _guardar(cache, clave, valor):
@@ -108,11 +122,14 @@ class Navegacion:
                 clave_media=None, origen=None, message_id=None, ambito=None,
                 parse_mode="HTML"):
         """Edita una vista y devuelve el ID vigente, incluso tras recuperarla."""
-        with self.render_locks[hash(chat) % len(self.render_locks)]:
+        ctx = comando_actual(chat)
+        nueva_entrada = bool(ctx and origen is None and message_id is None and ambito not in ctx["ambitos"])
+        with self._lock_para(self.render_locks, chat, RLock):
             with self.lock:
+                entrada_anterior = self.entradas.get((chat, ambito)) if nueva_entrada and ambito is not None else None
                 if origen is not None:
                     message_id = origen.message_id
-                elif message_id is None and ambito is not None:
+                elif message_id is None and ambito is not None and not nueva_entrada:
                     message_id = self.entradas.get((chat, ambito))
                 clave = (chat, message_id)
                 while self.reemplazos.get(clave) is not None:
@@ -167,7 +184,7 @@ class Navegacion:
                     elif error.error_code == 400 and any(x in descripcion for x in _MEDIA_ERRORS):
                         with self.lock:
                             self.archivos.pop(clave_archivo, None)
-                        if tipo_anterior == "photo" and tipo == "photo":
+                        if tipo_anterior == "photo" and tipo == "photo" and foto is not _KEEP:
                             return self.mostrar(chat, texto, markup=markup, origen=origen,
                                                 message_id=vigente, ambito=ambito, parse_mode=parse_mode)
                         return self.mostrar(chat, texto, markup=markup, foto=None, origen=origen,
@@ -191,6 +208,15 @@ class Navegacion:
                     estado["archivo"] = (contenido[-1] if estado["tipo"] == "photo" else contenido).file_id
 
             with self.lock:
+                if nueva_entrada and entrada_anterior is not None and entrada_anterior != nuevo:
+                    antigua = (chat, entrada_anterior)
+                    while self.reemplazos.get(antigua) is not None:
+                        antigua = (chat, self.reemplazos[antigua])
+                    if antigua[1] != nuevo:
+                        self._guardar(self.reemplazos, antigua, None)
+                        self.vistas.pop(antigua, None)
+                if ctx is not None:
+                    ctx["ambitos"].add(ambito)
                 if vigente is not None and vigente != nuevo:
                     self._guardar(self.reemplazos, (chat, vigente), nuevo)
                     self.vistas.pop((chat, vigente), None)
@@ -242,7 +268,7 @@ class Navegacion:
             try:
                 return enviar(chat, archivo, caption=estado["texto"], **opciones)
             except ApiTelegramException as error:
-                if error.error_code != 400 or not any(x in error.description.lower() for x in _MEDIA_ERRORS):
+                if error.error_code != 400 or not any(x in error.description.lower() for x in (*_MEDIA_ERRORS, "caption is too long")):
                     raise
         opciones.pop("supports_streaming", None)
         estado.update(tipo=None, archivo=None, media=None)
@@ -258,7 +284,7 @@ class Navegacion:
                 log.debug("No se pudo retirar la vista anterior")
 
     def cerrar(self, chat, message_id):
-        with self.render_locks[hash(chat) % len(self.render_locks)]:
+        with self._lock_para(self.render_locks, chat, RLock):
             self._retirar(chat, message_id)
             with self.lock:
                 self.vistas.pop((chat, message_id), None)

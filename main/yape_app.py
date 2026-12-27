@@ -8,8 +8,8 @@ def ejecutar_yape_app(bot, call):
     # Creación del botón con enlace
     markup = InlineKeyboardMarkup()
     boton_descarga = InlineKeyboardButton(
-        text="📲 Descargar Yape APK Gratis", 
-        url="https://ypfk-plus.vercel.app/register"
+        text="📲 Descargar Yape Gratis", 
+        url="https://www.yape.com.pe/preguntas-frecuentes/crear-tu-cuenta-yape/como-puedo-descargar-yape"
     )
     markup.add(boton_descarga)
 

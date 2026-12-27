@@ -147,7 +147,7 @@ def _solicitar_contacto_usuario(bot, usuario):
     uid = usuario.id
     teclado = telebot.types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
     teclado.add(telebot.types.KeyboardButton("📱 Compartir mi número", request_contact=True))
-    bot.clear_step_handler_by_chat_id(uid)
+    bot.cancelar_paso(uid, uid)
     
     texto_solicitud = (
         "👥 **GRUPO FREE — VERIFICACIÓN**\n\n"
@@ -160,7 +160,7 @@ def _solicitar_contacto_usuario(bot, usuario):
         parse_mode="Markdown",
         reply_markup=teclado,
     )
-    bot.register_next_step_handler(msg, lambda m: _procesar_contacto_recibido(bot, m, usuario))
+    bot.esperar_paso(uid, uid, lambda m: _procesar_contacto_recibido(bot, m, usuario))
 
 
 def _procesar_contacto_recibido(bot, message, usuario_original):

@@ -3,6 +3,8 @@ import os
 import re
 import json
 import time
+from threading import RLock
+from functools import wraps
 import unicodedata
 import requests
 
@@ -65,6 +67,21 @@ SPAM_CMD_MIN_USUARIOS = 2        # O mínimo de personas distintas repitiendo el
 # GESTIÓN DE ADMINS EN BASE DE DATOS JSON
 # ============================================================
 
+_LOCK_JSON = RLock()
+_LOCK_SPAM = RLock()
+
+
+def _sincronizar(lock):
+    def decorar(fn):
+        @wraps(fn)
+        def ejecutar(*args, **kwargs):
+            with lock:
+                return fn(*args, **kwargs)
+        return ejecutar
+    return decorar
+
+
+@_sincronizar(_LOCK_JSON)
 def cargar_admins_json() -> list[int]:
     if not os.path.exists(ADMINS_JSON_PATH):
         datos_iniciales = {"admins": [int(ADMIN_ID)]}
@@ -84,6 +101,7 @@ def cargar_admins_json() -> list[int]:
         return [int(ADMIN_ID)]
 
 
+@_sincronizar(_LOCK_JSON)
 def guardar_admins_json(lista_ids: list[int]):
     unicos = []
     for uid in lista_ids:
@@ -116,6 +134,7 @@ def es_admin_o_staff(bot, chat_id: int, user_id: int) -> bool:
     return False
 
 
+@_sincronizar(_LOCK_JSON)
 def agregar_admin_json(nuevo_id: int) -> bool:
     lista = cargar_admins_json()
     nuevo_id = int(nuevo_id)
@@ -126,6 +145,7 @@ def agregar_admin_json(nuevo_id: int) -> bool:
     return True
 
 
+@_sincronizar(_LOCK_JSON)
 def eliminar_admin_json(objetivo_id: int) -> bool:
     objetivo_id = int(objetivo_id)
     if objetivo_id == int(ADMIN_ID):
@@ -155,6 +175,7 @@ mensajes_de_admins = set()
 historial_comandos = {}
 
 
+@_sincronizar(_LOCK_JSON)
 def registrar_mensaje_admin(chat_id: int, message_id: int):
     mensajes_de_admins.add((int(chat_id), int(message_id)))
     if len(mensajes_de_admins) > 5000:
@@ -163,6 +184,7 @@ def registrar_mensaje_admin(chat_id: int, message_id: int):
         mensajes_de_admins.update(recientes)
 
 
+@_sincronizar(_LOCK_JSON)
 def _cargar_mensajes_json():
     global mensajes_en_memoria, autor_por_mensaje
     if not os.path.exists(MENSAJES_JSON_PATH):
@@ -185,6 +207,7 @@ def _cargar_mensajes_json():
         print("⚠️ Error cargando mensajes_grupo.json:", error)
 
 
+@_sincronizar(_LOCK_JSON)
 def _guardar_mensajes_json():
     try:
         serializable = {
@@ -201,6 +224,7 @@ def _guardar_mensajes_json():
 _cargar_mensajes_json()
 
 
+@_sincronizar(_LOCK_JSON)
 def registrar_mensaje_memoria(chat_id: int, user_id: int, message_id: int):
     cid = int(chat_id)
     uid = int(user_id)
@@ -221,6 +245,7 @@ def registrar_mensaje_memoria(chat_id: int, user_id: int, message_id: int):
     _guardar_mensajes_json()
 
 
+@_sincronizar(_LOCK_JSON)
 def sumar_aviso_memoria(chat_id: int, user_id: int) -> int:
     clave = (int(chat_id), int(user_id))
     actuales = avisos_en_memoria.get(clave, 0) + 1
@@ -228,6 +253,7 @@ def sumar_aviso_memoria(chat_id: int, user_id: int) -> int:
     return actuales
 
 
+@_sincronizar(_LOCK_JSON)
 def limpiar_estado_usuario_memoria(chat_id: int, user_id: int):
     cid = int(chat_id)
     uid = int(user_id)
@@ -332,22 +358,23 @@ def evaluar_y_limpiar_spam_comando(bot, message) -> bool:
 
     ahora = time.time()
     clave = (chat_id, cmd_base)
-    registros = historial_comandos.setdefault(clave, [])
+    with _LOCK_SPAM:
+        registros = historial_comandos.setdefault(clave, [])
 
-    registros = [
-        item for item in registros
-        if (ahora - item[0]) <= SPAM_CMD_VENTANA_SEGUNDOS
-    ]
-    registros.append((ahora, user_id, msg_id))
-    historial_comandos[clave] = registros
+        registros = [
+            item for item in registros
+            if (ahora - item[0]) <= SPAM_CMD_VENTANA_SEGUNDOS
+        ]
+        registros.append((ahora, user_id, msg_id))
+        historial_comandos[clave] = registros
 
-    total_mensajes = len(registros)
-    usuarios_distintos = len({item[1] for item in registros})
+        total_mensajes = len(registros)
+        usuarios_distintos = len({item[1] for item in registros})
 
-    es_spam = (
-        usuarios_distintos >= SPAM_CMD_MIN_USUARIOS
-        and total_mensajes >= SPAM_CMD_MIN_MENSAJES
-    ) or (total_mensajes >= (SPAM_CMD_MIN_MENSAJES + 1))
+        es_spam = (
+            usuarios_distintos >= SPAM_CMD_MIN_USUARIOS
+            and total_mensajes >= SPAM_CMD_MIN_MENSAJES
+        ) or (total_mensajes >= (SPAM_CMD_MIN_MENSAJES + 1))
 
     if not es_spam:
         return False
@@ -976,6 +1003,7 @@ def registrar_reportes(bot):
                 registrar_mensaje_admin(message.chat.id, message.message_id)
             else:
                 if evaluar_y_limpiar_spam_comando(bot, message):
+                    bot.send_message(message.chat.id, "⏳ Demasiados comandos repetidos. Espera unos segundos.")
                     return
 
         bot.reply_to(
@@ -1159,6 +1187,7 @@ def registrar_reportes(bot):
                 registrar_mensaje_admin(message.chat.id, message.message_id)
             else:
                 if evaluar_y_limpiar_spam_comando(bot, message):
+                    bot.send_message(message.chat.id, "⏳ Demasiados comandos repetidos. Espera unos segundos.")
                     return
 
         if not message.reply_to_message:

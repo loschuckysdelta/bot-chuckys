@@ -209,7 +209,7 @@ def teclado_compartir_contacto():
     return teclado
 
 
-db_lock = threading.Lock()
+db_lock = threading.RLock()
 pendientes_lock = threading.Lock()
 
 # Contenido pendiente por usuario
@@ -277,8 +277,9 @@ def preparar_usuario(base, usuario_id):
 # =========================================================
 
 def ya_recibio_archivo(usuario_id, file_unique_id):
-    usuario = preparar_usuario(archivos_recibidos, usuario_id)
-    return file_unique_id in archivos_recibidos[usuario]
+    with db_lock:
+        usuario = preparar_usuario(archivos_recibidos, usuario_id)
+        return file_unique_id in archivos_recibidos[usuario]
 
 
 # =========================================================
@@ -286,10 +287,11 @@ def ya_recibio_archivo(usuario_id, file_unique_id):
 # =========================================================
 
 def registrar_recibido(usuario_id, file_unique_id):
-    usuario = preparar_usuario(archivos_recibidos, usuario_id)
-    if file_unique_id not in archivos_recibidos[usuario]:
-        archivos_recibidos[usuario].append(file_unique_id)
-        guardar_json(ARCHIVO_RECIBIDOS, archivos_recibidos)
+    with db_lock:
+        usuario = preparar_usuario(archivos_recibidos, usuario_id)
+        if file_unique_id not in archivos_recibidos[usuario]:
+            archivos_recibidos[usuario].append(file_unique_id)
+            guardar_json(ARCHIVO_RECIBIDOS, archivos_recibidos)
 
 
 # =========================================================
@@ -297,8 +299,9 @@ def registrar_recibido(usuario_id, file_unique_id):
 # =========================================================
 
 def intercambio_ya_usado(usuario_id, file_unique_id):
-    usuario = preparar_usuario(archivos_intercambio, usuario_id)
-    return file_unique_id in archivos_intercambio[usuario]
+    with db_lock:
+        usuario = preparar_usuario(archivos_intercambio, usuario_id)
+        return file_unique_id in archivos_intercambio[usuario]
 
 
 # =========================================================
@@ -306,10 +309,11 @@ def intercambio_ya_usado(usuario_id, file_unique_id):
 # =========================================================
 
 def registrar_intercambio(usuario_id, file_unique_id):
-    usuario = preparar_usuario(archivos_intercambio, usuario_id)
-    if file_unique_id not in archivos_intercambio[usuario]:
-        archivos_intercambio[usuario].append(file_unique_id)
-        guardar_json(ARCHIVO_INTERCAMBIOS, archivos_intercambio)
+    with db_lock:
+        usuario = preparar_usuario(archivos_intercambio, usuario_id)
+        if file_unique_id not in archivos_intercambio[usuario]:
+            archivos_intercambio[usuario].append(file_unique_id)
+            guardar_json(ARCHIVO_INTERCAMBIOS, archivos_intercambio)
 
 
 # =========================================================
@@ -333,6 +337,14 @@ def crear_barra(transcurrido, total=10):
 # =========================================================
 
 def registrar_guardar(bot):
+
+    def limpiar_intercambio(message, comando):
+        # /cancelar necesita leer su propio estado para confirmar la cancelación.
+        if comando != "cancelar":
+            with pendientes_lock:
+                contenidos_pendientes.pop(message.from_user.id, None)
+
+    bot.agregar_limpieza_comando(limpiar_intercambio)
 
     # =====================================================
     # BORRAR CONTENIDO DESPUÉS DE 10 MINUTOS
