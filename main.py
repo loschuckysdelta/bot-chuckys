@@ -11,11 +11,7 @@ from main.registro import registrar_modulos
 # CONFIGURACIÓN DEL BOT
 # ============================================================
 
-TOKEN = os.getenv(
-    "BOT_TOKEN",
-    "8849210272:AAExrOlfIk3B2UhfwOLnOU0FtJTNp3Z7PME"
-
-).strip()
+TOKEN = os.getenv("BOT_TOKEN", "8849210272:AAExrOlfIk3B2UhfwOLnOU0FtJTNp3Z7PME").strip()
 
 if not TOKEN or TOKEN == "PEGA_AQUI_TU_TOKEN_NUEVO":
     print("❌ CONFIGURA TU NUEVO TOKEN DE BOTFATHER")

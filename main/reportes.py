@@ -1,3 +1,4 @@
+from main import http
 from main.navegacion import navegacion, proteger_callback
 import os
 import re
@@ -459,12 +460,12 @@ def fecha_actual():
 
 def buscar_usuario_api(telegram_id):
     try:
-        response = requests.get(
+        response = http.get(
             API_USERS,
             params={
                 "buscar": str(telegram_id)
             },
-            timeout=15
+            timeout=http.TIMEOUT
         )
 
         if response.status_code != 200:
@@ -507,10 +508,10 @@ def registrar_usuario_api(
             "ultimaActualizacion": ahora
         }
 
-        response = requests.post(
+        response = http.post(
             API_USERS,
             json=payload,
-            timeout=15
+            timeout=http.TIMEOUT
         )
 
         if response.status_code in [200, 201, 409]:
@@ -555,7 +556,7 @@ def consultar_bloqueo_api(telegram_id):
     paginacion = None
     registro = None
     while True:
-        respuesta = requests.get(API_BANEADOS, params={"page": pagina}, timeout=(4, 8))
+        respuesta = http.get(API_BANEADOS, params={"page": pagina}, timeout=(4, 8))
         respuesta.raise_for_status()
         datos = respuesta.json()
         if not isinstance(datos, dict) or datos.get("success") is not True:
@@ -608,10 +609,10 @@ def banear_usuario_api(
             "motivoBloqueo": motivo
         }
 
-        response = requests.post(
+        response = http.post(
             API_BANEADOS,
             json=payload,
-            timeout=15
+            timeout=http.TIMEOUT
         )
 
         print("🚫 API BANEADOS:", response.status_code, response.text[:300])
@@ -964,7 +965,7 @@ def ejecutar_comando_unbloq(bot, message):
         return
 
     try:
-        cambio = requests.delete(API_BANEADOS, json={"telegramId": usuario_id}, timeout=(4, 8))
+        cambio = http.delete(API_BANEADOS, json={"telegramId": usuario_id}, timeout=(4, 8))
         cambio.raise_for_status()
         if cambio.status_code != 204:
             datos = cambio.json()

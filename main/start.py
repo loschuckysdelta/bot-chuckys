@@ -1,3 +1,4 @@
+from main import http
 from main.navegacion import navegacion, proteger_callback, responder
 import html
 import requests
@@ -150,10 +151,10 @@ def registrar_usuario_api(usuario):
     }
 
     try:
-        respuesta = requests.post(
+        respuesta = http.post(
             f"{BASE_URL}/api/users",
             json=datos,
-            timeout=10
+            timeout=http.TIMEOUT
         )
 
         if not respuesta.ok:
@@ -199,7 +200,7 @@ def registrar_start(bot):
 
     @bot.message_handler(commands=["start"], chat_types=["private"])
     def start(message):
-        registrar_usuario_api(message.from_user)
+        bot.sincronizaciones.enviar(("usuario", message.from_user.id), registrar_usuario_api, message.from_user)
 
         user_id = message.from_user.id
 
@@ -219,5 +220,5 @@ def registrar_start(bot):
             responder(bot, call, "🚨 Todavía no perteneces al canal. Únete primero y vuelve a verificar.", True)
             return
         responder(bot, call, "✅ Verificación completada")
-        registrar_usuario_api(call.from_user)
+        bot.sincronizaciones.enviar(("usuario", call.from_user.id), registrar_usuario_api, call.from_user)
         mostrar_menu(bot, call.message.chat.id, call.from_user, origen=call.message)

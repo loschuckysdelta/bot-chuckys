@@ -10,6 +10,8 @@ import logging
 import traceback
 from pathlib import Path
 
+from main.segundo_plano import SegundoPlano
+
 import telebot
 
 log = logging.getLogger(__name__)
@@ -37,6 +39,7 @@ class BotDespacho(telebot.TeleBot):
         self._pasos = {}
         self._limpiadores = []
         self.nombre_bot = None
+        self.sincronizaciones = SegundoPlano()
 
     def agregar_limpieza_comando(self, funcion):
         self._limpiadores.append(funcion)

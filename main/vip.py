@@ -1,3 +1,4 @@
+from main import http
 import logging
 import html
 import threading
@@ -41,7 +42,7 @@ def is_vip_admin(message):
 
 def api(method, path, payload=None):
     try:
-        response = requests.request(method, API_BASE + path, json=payload, timeout=20)
+        response = http.request(method, API_BASE + path, json=payload, timeout=http.TIMEOUT)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or data.get("success") is not True:

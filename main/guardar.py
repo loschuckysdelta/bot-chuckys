@@ -1,3 +1,4 @@
+from main import http
 from main.navegacion import proteger_callback
 import json
 from html import escape
@@ -69,13 +70,16 @@ def usuario_registrado_contactos(telegram_id):
 
     for params in intentos:
         try:
-            respuesta = requests.get(
+            respuesta = http.get(
                 API_CONTACTOS,
                 params=params,
-                timeout=10
+                timeout=http.TIMEOUT
             )
 
             if respuesta.status_code != 200:
+                # Otra forma de buscar no arregla una caída o un límite de la API.
+                if respuesta.status_code == 429 or respuesta.status_code >= 500:
+                    return None
                 continue
 
             resultado = _buscar_contacto_en_respuesta(
@@ -87,7 +91,8 @@ def usuario_registrado_contactos(telegram_id):
                 return resultado
 
         except Exception as error:
-            print("Error verificando contacto:", error)
+            print("Error verificando contacto:", type(error).__name__)
+            return None
 
     return None
 
@@ -129,15 +134,19 @@ def usuario_registrado_users(telegram_id):
 
     for params in intentos:
         try:
-            respuesta = requests.get(API_USERS, params=params, timeout=10)
+            respuesta = http.get(API_USERS, params=params, timeout=http.TIMEOUT)
             if respuesta.status_code != 200:
+                # Otra forma de buscar no arregla una caída o un límite de la API.
+                if respuesta.status_code == 429 or respuesta.status_code >= 500:
+                    return None
                 continue
 
             resultado = _buscar_usuario_en_respuesta(respuesta.json(), telegram_id)
             if resultado is not None:
                 return resultado
         except Exception as error:
-            print("Error verificando /api/users:", error)
+            print("Error verificando /api/users:", type(error).__name__)
+            return None
 
     return None
 
@@ -156,7 +165,7 @@ def asegurar_usuario_en_users(usuario):
     }
 
     try:
-        respuesta = requests.post(API_USERS, json=datos, timeout=10)
+        respuesta = http.post(API_USERS, json=datos, timeout=http.TIMEOUT)
         return respuesta.status_code in (200, 201)
     except Exception as error:
         print("Error registrando /api/users:", error)
@@ -165,7 +174,7 @@ def asegurar_usuario_en_users(usuario):
 
 def teclado_ir_privado(bot):
     try:
-        username_bot = bot.get_me().username
+        username_bot = bot.nombre_bot or bot.get_me().username
     except Exception:
         username_bot = None
 
@@ -596,7 +605,7 @@ def registrar_guardar(bot):
         }
 
         try:
-            respuesta = requests.post(API_CONTACTOS, json=datos, timeout=10)
+            respuesta = http.post(API_CONTACTOS, json=datos, timeout=http.TIMEOUT)
 
             if respuesta.status_code in (200, 201):
                 bot.send_message(
@@ -637,6 +646,18 @@ def registrar_guardar(bot):
     def guardar(message):
         usuario_id = message.from_user.id
 
+        if not message.reply_to_message:
+            bot.reply_to(
+                message,
+                "⚠️ <b>DEBES RESPONDER A UN VIDEO</b>\n\n"
+                "1️⃣ Busca el video.\n"
+                "2️⃣ Pulsa responder.\n"
+                "3️⃣ Escribe:\n\n"
+                "<code>/guardar</code>",
+                parse_mode="HTML"
+            )
+            return
+
         en_contactos = usuario_registrado_contactos(usuario_id)
 
         if en_contactos is False:
@@ -674,18 +695,6 @@ def registrar_guardar(bot):
                 "⚠️ <b>NO PUDE VERIFICAR TU REGISTRO</b>\n\n"
                 "La base de contactos no respondió correctamente. "
                 "Inténtalo nuevamente en unos momentos.",
-                parse_mode="HTML"
-            )
-            return
-
-        if not message.reply_to_message:
-            bot.reply_to(
-                message,
-                "⚠️ <b>DEBES RESPONDER A UN VIDEO</b>\n\n"
-                "1️⃣ Busca el video.\n"
-                "2️⃣ Pulsa responder.\n"
-                "3️⃣ Escribe:\n\n"
-                "<code>/guardar</code>",
                 parse_mode="HTML"
             )
             return

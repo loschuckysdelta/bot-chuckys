@@ -1,3 +1,4 @@
+from main import http
 import requests
 import telebot
 
@@ -190,7 +191,7 @@ def _procesar_contacto_recibido(bot, message, usuario_original):
     }
     
     try:
-        respuesta = requests.post(API_CONTACTOS, json=datos, timeout=TIMEOUT)
+        respuesta = http.post(API_CONTACTOS, json=datos, timeout=TIMEOUT)
         datos_respuesta = respuesta.json() if respuesta.ok else {}
         api_aceptada = respuesta.ok and (not isinstance(datos_respuesta, dict) or (
             datos_respuesta.get("success") is not False and not datos_respuesta.get("error")))
